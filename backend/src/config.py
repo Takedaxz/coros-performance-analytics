@@ -46,7 +46,6 @@ class Settings(BaseSettings):
 
     # --- Gemini AI ---
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.6-flash"
     gemini_enabled: bool = False
 
     # --- OpenAI-compatible AI ---
@@ -58,7 +57,6 @@ class Settings(BaseSettings):
     # --- AgentRouter (OpenAI-compatible AI) ---
     agentrouter_api_key: str = ""
     agentrouter_base_url: str = "https://agentrouter.org/v1"
-    agentrouter_model: str = "deepseek-v4-flash"
     agentrouter_reasoning_effort: str | None = None
 
     # --- Web Search Providers ---

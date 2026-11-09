@@ -4,6 +4,8 @@
 
 COROS Core ingests data from your COROS watch via the official API, computes advanced training metrics, and provides an AI coach for natural-language training analysis — all running on your own infrastructure with PostgreSQL and Redis.
 
+An independent [iPhone version](mobile/README.md) is in development alongside the web app. The device-tested prototype includes local recent activities/health, feelings, Gemini chat, and backup/restore; complete training and planning features remain in progress.
+
 [![COROS Core demo](README/demo.gif)](README/demo.mp4)
 
 ---
@@ -213,15 +215,19 @@ All settings are in `.env` (copy from `.env.example`):
 | `COROS_PASSWORD` | For sync | — | COROS account password |
 | `GEMINI_API_KEY` | Optional | — | Google Gemini API key (enables Gemini Direct models) |
 | `BRAVE_SEARCH_API_KEY` | Optional | — | Server-only Brave Search API key for current coaching research and event rules |
-| `GEMINI_MODEL` | No | `gemini-3.5-flash` | Default Gemini model ID |
 | `OPENAI_COMPAT_API_KEY` | Optional | — | OpenAI-compatible API key (enables OpenAI-compatible gateway models) |
 | `OPENAI_COMPAT_BASE_URL` | Optional | `https://gen.ai.kku.ac.th/okmd/api/v1` | OpenAI-compatible Base URL (KKU OKMD, vLLM, LM Studio, Ollama) |
 | `OPENAI_COMPAT_MODEL` | Optional | `claude-sonnet-4.6` | Default OpenAI-compatible Model ID |
 | `AGENTROUTER_API_KEY` | Optional | — | AgentRouter API key |
 | `AGENTROUTER_BASE_URL` | Optional | `https://agentrouter.org/v1` | AgentRouter OpenAI-compatible Base URL |
-| `AGENTROUTER_MODEL` | Optional | `gpt-5.5` | Default AgentRouter model ID |
 | `AGENTROUTER_REASONING_EFFORT` | Optional | — | Reasoning effort for AgentRouter reasoning models (`low`, `medium`, or `high`) |
 | `APP_SECRET_KEY` | Production | `change-me-in-production` | Secret key |
+
+AgentRouter models come from `/v1/models`, with the first model in sorted order used by default. The list is cached for up to five minutes. If discovery fails or returns no models, the app reports an error instead of using a fixed model.
+
+AgentRouter GPT models use `/v1/responses` for coaching, briefings, and activity analysis. Other OpenAI-compatible models retain `/v1/chat/completions`.
+
+Gemini models come from Google's Models API and include Gemini models supporting `generateContent`. The list is cached for up to five minutes; the default is the first model in sorted order without `preview` in its ID, or the first listed model if all are previews. Defaults and retry alternatives must be present in the API list. Discovery failures are reported without a fixed model fallback.
 
 ---
 

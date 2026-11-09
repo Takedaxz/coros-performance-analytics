@@ -1,7 +1,12 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from fastapi import HTTPException
 
 from src import ai
 from src.ai import gemini_client, list_provider_models, openai_compat_client, resolve_model
+from src.api.routes import ai_routes
 
 
 def test_model_discovery_is_sorted_and_cached(monkeypatch) -> None:
@@ -45,13 +50,102 @@ def test_stream_uses_selected_model(monkeypatch) -> None:
     assert requested["model"] == "model-b"
 
 
-def test_resolve_model_prefixes() -> None:
+def test_resolve_model_prefixes(monkeypatch) -> None:
+    monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["gpt-5.5"])
+    monkeypatch.setattr(gemini_client, "list_models", lambda: ["gemini-3.5-flash"])
     assert resolve_model("openai_compat:claude-sonnet-4.6") == (
         "openai_compat",
         "claude-sonnet-4.6",
     )
     assert resolve_model("gemini:gemini-3.5-flash") == ("gemini", "gemini-3.5-flash")
     assert resolve_model("agentrouter:gpt-5.5") == ("agentrouter", "gpt-5.5")
+
+
+def test_agentrouter_default_comes_from_discovered_models(monkeypatch) -> None:
+    monkeypatch.setattr(ai, "_agentrouter_ready", lambda: True)
+    monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["new-model"])
+
+    assert resolve_model(None) == ("agentrouter", "new-model")
+    assert openai_compat_client.select_model("agentrouter") == "new-model"
+
+
+def test_agentrouter_rejects_models_missing_from_list(monkeypatch) -> None:
+    monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["new-model"])
+
+    with pytest.raises(ValueError, match="not available"):
+        resolve_model("agentrouter:removed-model")
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_agentrouter_discovery_never_invents_models(monkeypatch, failure: bool) -> None:
+    client = Mock()
+    if failure:
+        client.models.list.side_effect = OSError("Provider unavailable")
+    else:
+        client.models.list.return_value.data = []
+    monkeypatch.setattr(openai_compat_client, "_get_client", lambda _provider: client)
+    openai_compat_client._discover_models.cache_clear()
+
+    with pytest.raises(openai_compat_client.ModelDiscoveryError):
+        openai_compat_client.list_models("agentrouter")
+
+
+def test_agentrouter_discovers_new_models_without_configuration(monkeypatch) -> None:
+    client = Mock()
+    client.models.list.return_value.data = [Mock(id="new-model"), Mock(id="another-model")]
+    monkeypatch.setattr(openai_compat_client, "_get_client", lambda _provider: client)
+    openai_compat_client._discover_models.cache_clear()
+    try:
+        assert openai_compat_client.list_models("agentrouter") == ["another-model", "new-model"]
+        assert openai_compat_client.select_model("agentrouter") == "another-model"
+        assert openai_compat_client.select_model("agentrouter", "new-model") == "new-model"
+        assert client.models.list.call_count == 1
+    finally:
+        openai_compat_client._discover_models.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_models_response_default_is_in_discovered_list(monkeypatch) -> None:
+    monkeypatch.setattr(ai, "_agentrouter_ready", lambda: True)
+    monkeypatch.setattr(ai, "_openai_compat_ready", lambda: False)
+    monkeypatch.setattr(ai, "_gemini_ready", lambda: False)
+    monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["new-model"])
+    monkeypatch.setattr(ai_routes, "get_settings", lambda: Mock(agentrouter_api_key="configured"))
+
+    response = await ai_routes.get_models()
+
+    assert response.models == ["agentrouter:new-model"]
+    assert response.default_model == "agentrouter:new-model"
+
+
+@pytest.mark.asyncio
+async def test_model_list_failure_returns_service_unavailable(monkeypatch) -> None:
+    def unavailable() -> list[dict[str, str]]:
+        raise openai_compat_client.ModelDiscoveryError("Unable to load AgentRouter models.")
+
+    monkeypatch.setattr(ai_routes, "list_provider_models", unavailable)
+
+    with pytest.raises(HTTPException) as exc:
+        await ai_routes.get_models()
+
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_stale_session_model_is_rejected_before_saving_messages(monkeypatch) -> None:
+    monkeypatch.setattr(ai_routes, "_ai_enabled", lambda: True)
+    monkeypatch.setattr(ai_routes, "list_models", lambda: ["agentrouter:new-model"])
+    db = AsyncMock()
+    db.execute.return_value.scalar_one_or_none = Mock(
+        return_value=Mock(model_name="agentrouter:removed-model")
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await ai_routes.session_ask_stream("session-id", ai_routes.AskRequest(question="Hi"), db)
+
+    assert exc.value.status_code == 400
+    db.add.assert_not_called()
+    db.commit.assert_not_awaited()
 
 
 def test_agentrouter_uses_coros_client_metadata() -> None:
@@ -93,7 +187,7 @@ def test_list_provider_models(monkeypatch) -> None:
     assert providers[2]["models"][0]["id"] == "agentrouter:gpt-5.5"
 
 
-def test_coach_stream_retries_gemini_quota_errors_with_flash_lite(monkeypatch) -> None:
+def test_coach_stream_retries_gemini_quota_errors_with_discovered_model(monkeypatch) -> None:
     requested_models: list[str] = []
 
     def stream_with_model(
@@ -108,6 +202,9 @@ def test_coach_stream_retries_gemini_quota_errors_with_flash_lite(monkeypatch) -
 
     monkeypatch.setattr(ai, "resolve_model", lambda _model: ("gemini", "gemini-3.5-flash"))
     monkeypatch.setattr(ai, "ask_coach_with_tools_stream", stream_with_model)
+    monkeypatch.setattr(
+        gemini_client, "list_models", lambda: ["gemini-3.5-flash", "api-alternative"]
+    )
 
     loop = asyncio.new_event_loop()
     try:
@@ -120,10 +217,10 @@ def test_coach_stream_retries_gemini_quota_errors_with_flash_lite(monkeypatch) -
         loop.close()
 
     assert answer == "Flash Lite answer"
-    assert requested_models == ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+    assert requested_models == ["gemini-3.5-flash", "api-alternative"]
 
 
-def test_coach_retries_gemini_quota_errors_with_flash_lite(monkeypatch) -> None:
+def test_coach_retries_gemini_quota_errors_with_discovered_model(monkeypatch) -> None:
     requested_models: list[str] = []
 
     def ask_with_model(_provider: str, model: str, *_args: object) -> str:
@@ -134,6 +231,9 @@ def test_coach_retries_gemini_quota_errors_with_flash_lite(monkeypatch) -> None:
 
     monkeypatch.setattr(ai, "resolve_model", lambda _model: ("gemini", "gemini-3.5-flash"))
     monkeypatch.setattr(ai, "ask_coach_with_tools", ask_with_model)
+    monkeypatch.setattr(
+        gemini_client, "list_models", lambda: ["gemini-3.5-flash", "api-alternative"]
+    )
 
     loop = asyncio.new_event_loop()
     try:
@@ -144,16 +244,18 @@ def test_coach_retries_gemini_quota_errors_with_flash_lite(monkeypatch) -> None:
         loop.close()
 
     assert answer == "Flash Lite answer"
-    assert requested_models == ["gemini-3.5-flash", "gemini-3.5-flash-lite"]
+    assert requested_models == ["gemini-3.5-flash", "api-alternative"]
 
 
-def test_resolve_model_aliases() -> None:
+def test_resolve_model_aliases(monkeypatch) -> None:
+    monkeypatch.setattr(gemini_client, "list_models", lambda: ["gemini-3.5-flash-lite"])
     assert resolve_model("3.5-flash0lite") == ("gemini", "gemini-3.5-flash-lite")
     assert resolve_model("gemini:3.5-flash0lite") == ("gemini", "gemini-3.5-flash-lite")
     assert resolve_model("3.5-flash-lite") == ("gemini", "gemini-3.5-flash-lite")
 
 
 def test_generate_postmortem_passes_resolved_model(monkeypatch) -> None:
+    monkeypatch.setattr(gemini_client, "list_models", lambda: ["gemini-3.5-flash-lite"])
     passed_model: list[str] = []
 
     def mock_gemini_postmortem(act_context: str, model: str | None = None) -> str:

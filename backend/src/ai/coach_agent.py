@@ -6,6 +6,7 @@ import logging
 from collections.abc import Iterator
 from typing import Any, cast
 
+import httpx
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -21,7 +22,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from src.ai.coach_tools import MAX_TOOL_CALLS, ToolCallRecord, coach_tool_functions
-from src.ai.openai_compat_client import provider_config
+from src.ai.openai_compat_client import provider_config, uses_responses_api
 from src.ai.prompts import COACH_SYSTEM_PROMPT
 from src.config import get_settings
 
@@ -129,6 +130,7 @@ def _model(provider: str, model_name: str) -> ChatGoogleGenerativeAI | ChatOpenA
             include_thoughts=True,
         )
     config = provider_config(provider)
+    responses_api = uses_responses_api(provider, model_name)
     reasoning_effort = settings.agentrouter_reasoning_effort if provider == "agentrouter" else None
     chat_openai = cast(
         "Any", _AgentRouterChatOpenAI if provider == "agentrouter" else ChatOpenAI
@@ -140,11 +142,22 @@ def _model(provider: str, model_name: str) -> ChatGoogleGenerativeAI | ChatOpenA
             api_key=SecretStr(config.api_key),
             base_url=config.base_url,
             default_headers=config.headers,
-            temperature=0.7,
-            timeout=60,
+            temperature=None if responses_api else 0.7,
+            timeout=httpx.Timeout(60.0, connect=30.0, read=300.0) if responses_api else 60,
             max_retries=0,
             **(
-                {"extra_body": {"reasoning": {"enabled": True, "effort": reasoning_effort}}}
+                {
+                    "use_responses_api": True,
+                    "output_version": "responses/v1",
+                    "store": False,
+                    "include": ["reasoning.encrypted_content"],
+                    "reasoning": {
+                        "summary": "auto",
+                        **({"effort": reasoning_effort} if reasoning_effort else {}),
+                    },
+                }
+                if responses_api
+                else {"extra_body": {"reasoning": {"enabled": True, "effort": reasoning_effort}}}
                 if reasoning_effort
                 else {}
             ),
@@ -168,6 +181,14 @@ def _content(message: BaseMessage) -> str:
 def _stream_text(chunk: AIMessageChunk, thinking_open: bool) -> tuple[str, bool]:
     """Convert compatible-provider reasoning chunks into the UI's think markers."""
     reasoning = chunk.additional_kwargs.get("reasoning_content")
+    if not reasoning and isinstance(chunk.content, list):
+        reasoning = "".join(
+            summary["text"]
+            for block in chunk.content
+            if isinstance(block, dict) and block.get("type") == "reasoning"
+            for summary in block.get("summary", [])
+            if isinstance(summary, dict) and isinstance(summary.get("text"), str)
+        )
     output = ""
     if isinstance(reasoning, str) and reasoning:
         output = ("" if thinking_open else "<think>") + reasoning

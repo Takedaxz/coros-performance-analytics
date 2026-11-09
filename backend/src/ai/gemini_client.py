@@ -3,29 +3,18 @@
 import logging
 import time
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from typing import ParamSpec, TypeVar
 
 from google import genai
 from google.genai import types
 
+from src.ai.openai_compat_client import ModelDiscoveryError
 from src.ai.prompts import COACH_SYSTEM_PROMPT, POSTMORTEM_PROMPT, WEEKLY_BRIEFING_PROMPT
 from src.config import get_settings
 
-settings = get_settings()
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Model fallback chain
-# When the primary model hits a rate/quota limit the client cascades through
-# this list in order.  Connection-level transient errors retry the *same*
-# model; only quota/rate errors advance to the next model.
-# ---------------------------------------------------------------------------
-
-_FALLBACK_MODELS: list[str] = [
-    "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash",
-]
+_MODEL_CACHE_SECONDS = 300
 
 _RATE_LIMIT_TERMS: frozenset[str] = frozenset(["429", "exhausted", "quota", "limit", "demand"])
 _TRANSIENT_TERMS: frozenset[str] = frozenset(
@@ -58,12 +47,8 @@ P = ParamSpec("P")
 
 
 def _build_model_chain(primary: str) -> list[str]:
-    """Return [primary] + fallbacks, deduplicating if primary is already in the list."""
-    chain = [primary]
-    for m in _FALLBACK_MODELS:
-        if m != primary:
-            chain.append(m)
-    return chain
+    """Try the selected model and up to three alternatives from the API list."""
+    return [select_model(primary), *(m for m in list_models() if m != primary)][:4]
 
 
 def retry_with_backoff(
@@ -143,24 +128,51 @@ def retry_generator_with_backoff(
 
 def get_client() -> genai.Client | None:
     """Get the initialized Gemini client if API key is configured and enabled."""
+    settings = get_settings()
     if not settings.gemini_enabled or not settings.gemini_api_key:
         return None
     return genai.Client(api_key=settings.gemini_api_key)
 
 
+@lru_cache(maxsize=1)
+def _discover_models(_cache_bucket: int) -> tuple[str, ...]:
+    client = get_client()
+    if client is None:
+        raise ModelDiscoveryError("Gemini is not configured.")
+    try:
+        with client:
+            models = tuple(
+                sorted(
+                    {
+                        model.name.removeprefix("models/")
+                        for model in client.models.list()
+                        if model.name
+                        and model.name.startswith("models/gemini-")
+                        and "generateContent" in (model.supported_actions or [])
+                    }
+                )
+            )
+    except Exception as exc:
+        logger.exception("Gemini model discovery failed")
+        raise ModelDiscoveryError("Unable to load Gemini models.") from exc
+    if not models:
+        raise ModelDiscoveryError("Gemini returned no available content-generation models.")
+    return models
+
+
 def list_models() -> list[str]:
-    """Return available direct Gemini models."""
-    return [
-        "gemini-4-argon",
-        "gemini-3.7-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3-flash-preview",
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-    ]
+    """Return API-discovered Gemini generation models, cached for five minutes."""
+    return list(_discover_models(int(time.monotonic() // _MODEL_CACHE_SECONDS)))
+
+
+def select_model(model: str | None = None) -> str:
+    """Choose only models present in Gemini's discovered list."""
+    models = list_models()
+    if model and model not in models:
+        raise ValueError("Model is not available from Gemini.")
+    if model:
+        return model
+    return next((name for name in models if "preview" not in name), models[0])
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +272,7 @@ def ask_coach(
         history_str += "\n"
 
     prompt = f"{context}\n\n{history_str}Athlete Question:\n{question}"
-    target_model = model or settings.gemini_model
+    target_model = select_model(model)
 
     def build_request(m: str) -> types.GenerateContentResponse:
         return client.models.generate_content(
@@ -301,7 +313,7 @@ def ask_coach_stream(
         history_str += "\n"
 
     prompt: str = f"{context}\n\n{history_str}Athlete Question:\n{question}"
-    target_model: str = model or settings.gemini_model
+    target_model: str = select_model(model)
 
     def build_request(m: str) -> Iterator[types.GenerateContentResponse]:
         return client.models.generate_content_stream(
@@ -357,7 +369,7 @@ def generate_briefing(context: str, model: str | None = None) -> str:
     if not client:
         return "AI features are disabled."
 
-    target_model = model or settings.gemini_model
+    target_model = select_model(model)
 
     def build_request(m: str) -> types.GenerateContentResponse:
         return client.models.generate_content(
@@ -383,7 +395,7 @@ def generate_postmortem(activity_context: str, model: str | None = None) -> str:
         return "AI features are disabled."
 
     prompt = f"Activity Details:\n{activity_context}"
-    target_model = model or settings.gemini_model
+    target_model = select_model(model)
 
     def build_request(m: str) -> types.GenerateContentResponse:
         return client.models.generate_content(
@@ -412,7 +424,7 @@ def generate_postmortem_stream(
         return
 
     prompt = f"Activity Details:\n{activity_context}"
-    target_model = model or settings.gemini_model
+    target_model = select_model(model)
 
     def build_request(m: str) -> Iterator[types.GenerateContentResponse]:
         return client.models.generate_content_stream(

@@ -10,6 +10,8 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
+from openai import APITimeoutError
+
 from src.ai import gemini_client, openai_compat_client
 from src.ai.coach_agent import ask_coach_with_tools, ask_coach_with_tools_stream
 from src.ai.coach_tools import ToolCallRecord
@@ -17,12 +19,13 @@ from src.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 _GEMINI_RATE_LIMIT_TERMS = ("429", "quota", "exhausted", "resource exhausted")
 
 
 def _user_facing_error(error: Exception) -> str:
     """Map known provider failures to actionable messages without leaking internals."""
+    if isinstance(error, APITimeoutError):
+        return "The AI provider timed out. Please retry."
     message = str(error).lower()
     if "does not support image" in message or "image input is not supported" in message:
         return (
@@ -32,13 +35,12 @@ def _user_facing_error(error: Exception) -> str:
     return "Error communicating with AI."
 
 
-def _can_fallback_to_gemini_flash_lite(
-    provider: str, model: str, error: Exception, tool_calls: list[ToolCallRecord]
+def _can_fallback_to_gemini(
+    provider: str, error: Exception, tool_calls: list[ToolCallRecord]
 ) -> bool:
     """Return whether a clean Gemini request can safely use the configured fallback."""
     return (
         provider == "gemini"
-        and model != _GEMINI_FALLBACK_MODEL
         and not tool_calls
         and any(term in str(error).lower() for term in _GEMINI_RATE_LIMIT_TERMS)
     )
@@ -124,12 +126,12 @@ def resolve_model(model_name: str | None) -> tuple[str, str]:
     settings = get_settings()
     if not model_name:
         if _agentrouter_ready():
-            return "agentrouter", settings.agentrouter_model
+            return "agentrouter", openai_compat_client.select_model("agentrouter")
         if _openai_compat_ready():
             return "openai_compat", settings.openai_compat_model
         if _gemini_ready():
-            return "gemini", settings.gemini_model
-        return "agentrouter", settings.agentrouter_model
+            return "gemini", gemini_client.select_model()
+        return "agentrouter", openai_compat_client.select_model("agentrouter")
 
     if model_name.startswith("openai_compat:"):
         raw_name = model_name.split("openai_compat:", 1)[1]
@@ -138,15 +140,18 @@ def resolve_model(model_name: str | None) -> tuple[str, str]:
 
     if model_name.startswith("agentrouter:"):
         raw_name = model_name.split("agentrouter:", 1)[1]
-        clean_name = _MODEL_ALIASES.get(raw_name.lower(), raw_name)
-        return "agentrouter", clean_name
+        return "agentrouter", openai_compat_client.select_model("agentrouter", raw_name)
 
     if model_name.startswith("gemini:"):
         raw_name = model_name.split("gemini:", 1)[1]
         clean_name = _MODEL_ALIASES.get(raw_name.lower(), raw_name)
-        return "gemini", clean_name
+        return "gemini", gemini_client.select_model(clean_name)
 
-    model_name = _MODEL_ALIASES.get(model_name.lower(), model_name)
+    if model_name.lower() in _MODEL_ALIASES:
+        return "gemini", gemini_client.select_model(_MODEL_ALIASES[model_name.lower()])
+
+    if model_name.startswith("gemini-"):
+        return "gemini", gemini_client.select_model(model_name)
 
     # Legacy / non-prefixed model names: check where the model belongs
     if _openai_compat_ready():
@@ -161,15 +166,15 @@ def resolve_model(model_name: str | None) -> tuple[str, str]:
 
     if _gemini_ready():
         gemini_models = gemini_client.list_models()
-        if model_name in gemini_models or model_name.startswith("gemini"):
+        if model_name in gemini_models:
             return "gemini", model_name
 
     # Fallback to active default provider
     if _agentrouter_ready():
-        return "agentrouter", model_name
+        return "agentrouter", openai_compat_client.select_model("agentrouter", model_name)
     if _openai_compat_ready():
         return "openai_compat", model_name
-    return "gemini", model_name
+    return "gemini", gemini_client.select_model(model_name)
 
 
 def ask_coach(
@@ -189,23 +194,27 @@ def ask_coach(
             provider, clean_model, question, context, history, user_id, event_loop, tool_calls, images
         )
     except Exception as error:
-        if _can_fallback_to_gemini_flash_lite(provider, clean_model, error, tool_calls):
-            logger.warning(
-                "Gemini Coach quota exhausted; retrying with Flash Lite",
-                extra={"model": clean_model, "fallback_model": _GEMINI_FALLBACK_MODEL},
-            )
+        if _can_fallback_to_gemini(provider, error, tool_calls):
             try:
-                return ask_coach_with_tools(
-                    provider,
-                    _GEMINI_FALLBACK_MODEL,
-                    question,
-                    context,
-                    history,
-                    user_id,
-                    event_loop,
-                    tool_calls,
-                    images,
+                fallback_model = next(
+                    (name for name in gemini_client.list_models() if name != clean_model), None
                 )
+                if fallback_model:
+                    logger.warning(
+                        "Gemini Coach quota exhausted; retrying with another available model",
+                        extra={"model": clean_model, "fallback_model": fallback_model},
+                    )
+                    return ask_coach_with_tools(
+                        provider,
+                        fallback_model,
+                        question,
+                        context,
+                        history,
+                        user_id,
+                        event_loop,
+                        tool_calls,
+                        images,
+                    )
             except Exception:
                 logger.exception("Gemini Coach fallback failed")
         logger.exception("AI Coach request failed", extra={"provider": provider})
@@ -232,27 +241,28 @@ def ask_coach_stream(
             streamed_text = True
             yield chunk
     except Exception as error:
-        if (
-            not streamed_text
-            and _can_fallback_to_gemini_flash_lite(provider, clean_model, error, tool_calls)
-        ):
-            logger.warning(
-                "Gemini Coach quota exhausted; streaming with Flash Lite",
-                extra={"model": clean_model, "fallback_model": _GEMINI_FALLBACK_MODEL},
-            )
+        if not streamed_text and _can_fallback_to_gemini(provider, error, tool_calls):
             try:
-                yield from ask_coach_with_tools_stream(
-                    provider,
-                    _GEMINI_FALLBACK_MODEL,
-                    question,
-                    context,
-                    history,
-                    user_id,
-                    event_loop,
-                    tool_calls,
-                    images,
+                fallback_model = next(
+                    (name for name in gemini_client.list_models() if name != clean_model), None
                 )
-                return
+                if fallback_model:
+                    logger.warning(
+                        "Gemini Coach quota exhausted; streaming with another available model",
+                        extra={"model": clean_model, "fallback_model": fallback_model},
+                    )
+                    yield from ask_coach_with_tools_stream(
+                        provider,
+                        fallback_model,
+                        question,
+                        context,
+                        history,
+                        user_id,
+                        event_loop,
+                        tool_calls,
+                        images,
+                    )
+                    return
             except Exception:
                 logger.exception("Gemini Coach streaming fallback failed")
         logger.exception("AI Coach stream failed", extra={"provider": provider})
@@ -303,9 +313,7 @@ def generate_postmortem_stream(
             "Postmortem provider returned no content; retrying with Gemini",
             extra={"provider": provider, "model": clean_model},
         )
-        yield from gemini_client.generate_postmortem_stream(
-            activity_context, model=get_settings().gemini_model
-        )
+        yield from gemini_client.generate_postmortem_stream(activity_context)
     elif not emitted:
         yield "Unable to generate postmortem analysis."
 

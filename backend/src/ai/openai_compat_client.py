@@ -12,14 +12,22 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from time import monotonic
+from typing import TYPE_CHECKING, cast
 
 from openai import OpenAI
+
+if TYPE_CHECKING:
+    from openai.types.responses import ResponseInputParam
 
 from src.ai.prompts import COACH_SYSTEM_PROMPT, POSTMORTEM_PROMPT, WEEKLY_BRIEFING_PROMPT
 from src.config import get_settings
 
 logger = logging.getLogger(__name__)
 _MODEL_CACHE_SECONDS = 300
+
+
+class ModelDiscoveryError(RuntimeError):
+    """The provider did not supply an available model list."""
 
 
 @dataclass(frozen=True)
@@ -39,7 +47,7 @@ def provider_config(provider: str) -> _ProviderConfig:
             enabled=bool(current_settings.agentrouter_api_key),
             api_key=current_settings.agentrouter_api_key,
             base_url=current_settings.agentrouter_base_url,
-            model=current_settings.agentrouter_model,
+            model="",
             headers={
                 "Originator": "codex_cli_rs",
                 "User-Agent": "codex_cli_rs/0.101.0 (Mac OS 26.0.1; arm64) Apple_Terminal/464",
@@ -73,13 +81,21 @@ def _discover_models(_cache_bucket: int, provider: str = "openai_compat") -> tup
     config = provider_config(provider)
     client = _get_client() if provider == "openai_compat" else _get_client(provider)
     if not client:
+        if provider == "agentrouter":
+            raise ModelDiscoveryError("AgentRouter is not configured.")
         return (config.model,)
     try:
         models = tuple(sorted(model.id for model in client.models.list().data))
-        return models or (config.model,)
-    except Exception:
+    except Exception as exc:
         logger.exception("OpenAI-compatible model discovery failed")
+        if provider == "agentrouter":
+            raise ModelDiscoveryError("Unable to load AgentRouter models.") from exc
         return (config.model,)
+    if provider == "agentrouter":
+        if not models:
+            raise ModelDiscoveryError("AgentRouter returned no available models.")
+        return models
+    return models or (config.model,)
 
 
 def list_models(provider: str = "openai_compat") -> list[str]:
@@ -88,6 +104,62 @@ def list_models(provider: str = "openai_compat") -> list[str]:
     if provider == "openai_compat":
         return list(_discover_models(cache_bucket))
     return list(_discover_models(cache_bucket, provider))
+
+
+def select_model(provider: str, model: str | None = None) -> str:
+    """Choose AgentRouter models only from the provider's discovered list."""
+    if provider != "agentrouter":
+        return model or provider_config(provider).model
+    models = list_models(provider)
+    if model and model not in models:
+        raise ValueError("Model is not available from AgentRouter.")
+    return model or models[0]
+
+
+def uses_responses_api(provider: str, model: str) -> bool:
+    """AgentRouter serves GPT models through the Responses API."""
+    return provider == "agentrouter" and model.startswith("gpt-")
+
+
+def _response_text(client: OpenAI, model: str, messages: list[dict[str, str]]) -> str:
+    response = client.responses.create(
+        model=model, input=cast("ResponseInputParam", messages), store=False
+    )
+    if response.status != "completed":
+        raise RuntimeError(f"AgentRouter response did not complete: {response.status}")
+    return response.output_text
+
+
+def _response_stream(client: OpenAI, model: str, messages: list[dict[str, str]]) -> Iterator[str]:
+    completed = False
+    thinking_open = False
+    try:
+        with client.responses.create(
+            model=model,
+            input=cast("ResponseInputParam", messages),
+            reasoning={"summary": "auto"},
+            store=False,
+            stream=True,
+        ) as stream:
+            for event in stream:
+                if event.type == "response.reasoning_summary_text.delta" and event.delta:
+                    yield ("" if thinking_open else "<think>") + event.delta
+                    thinking_open = True
+                elif event.type == "response.output_text.delta" and event.delta:
+                    yield ("</think>\n" if thinking_open else "") + event.delta
+                    thinking_open = False
+                elif event.type == "response.completed":
+                    completed = True
+                elif event.type in ("response.failed", "response.incomplete", "error"):
+                    raise RuntimeError(f"AgentRouter response failed: {event.type}")
+    except Exception:
+        if thinking_open:
+            yield "</think>\n"
+        raise
+    if thinking_open:
+        yield "</think>\n"
+    if not completed:
+        raise RuntimeError("AgentRouter response stream ended before completion.")
 
 
 def _build_history_messages(history: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -112,7 +184,6 @@ def ask_coach(
     model: str | None = None,
 ) -> str:
     """Ask the AI coach a question (non-streaming)."""
-    config = provider_config(provider)
     client = _get_client() if provider == "openai_compat" else _get_client(provider)
     if not client:
         return "OpenAI-compatible AI is not configured."
@@ -122,8 +193,11 @@ def ask_coach(
     messages.append({"role": "user", "content": f"{context}\n\nAthlete Question:\n{question}"})
 
     try:
+        target_model = select_model(provider, model)
+        if uses_responses_api(provider, target_model):
+            return _response_text(client, target_model, messages) or "No response from AI."
         response = client.chat.completions.create(
-            model=model or config.model,
+            model=target_model,
             messages=messages,  # type: ignore[arg-type]
             stream=False,
         )
@@ -141,7 +215,6 @@ def ask_coach_stream(
     provider: str = "openai_compat",
 ) -> Iterator[str]:
     """Stream the AI coach response chunk by chunk."""
-    config = provider_config(provider)
     client = _get_client() if provider == "openai_compat" else _get_client(provider)
     if not client:
         yield "OpenAI-compatible AI is not configured."
@@ -152,8 +225,12 @@ def ask_coach_stream(
     messages.append({"role": "user", "content": f"{context}\n\nAthlete Question:\n{question}"})
 
     try:
+        target_model = select_model(provider, model)
+        if uses_responses_api(provider, target_model):
+            yield from _response_stream(client, target_model, messages)
+            return
         stream = client.chat.completions.create(
-            model=model or config.model,
+            model=target_model,
             messages=messages,  # type: ignore[arg-type]
             stream=True,
         )
@@ -186,7 +263,6 @@ def generate_briefing(
     context: str, provider: str = "openai_compat", model: str | None = None
 ) -> str:
     """Generate a weekly briefing (non-streaming)."""
-    config = provider_config(provider)
     client = _get_client() if provider == "openai_compat" else _get_client(provider)
     if not client:
         return "OpenAI-compatible AI is not configured."
@@ -197,8 +273,11 @@ def generate_briefing(
     ]
 
     try:
+        target_model = select_model(provider, model)
+        if uses_responses_api(provider, target_model):
+            return _response_text(client, target_model, messages) or "Failed to generate briefing."
         response = client.chat.completions.create(
-            model=model or config.model,
+            model=target_model,
             messages=messages,  # type: ignore[arg-type]
             stream=False,
         )
@@ -214,18 +293,21 @@ def generate_postmortem(
     provider: str = "openai_compat",
 ) -> str:
     """Generate a postmortem analysis for a specific activity."""
-    config = provider_config(provider)
     client = _get_client() if provider == "openai_compat" else _get_client(provider)
     if not client:
         return "OpenAI-compatible AI is not configured."
 
-    target_model = model or config.model
+    target_model = select_model(provider, model)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": POSTMORTEM_PROMPT},
         {"role": "user", "content": f"Activity Details:\n{activity_context}"},
     ]
 
     try:
+        if uses_responses_api(provider, target_model):
+            return (
+                _response_text(client, target_model, messages) or "Failed to generate postmortem."
+            )
         response = client.chat.completions.create(
             model=target_model,
             messages=messages,  # type: ignore[arg-type]
@@ -243,19 +325,21 @@ def generate_postmortem_stream(
     provider: str = "openai_compat",
 ) -> Iterator[str]:
     """Stream a postmortem analysis chunk by chunk."""
-    config = provider_config(provider)
     client = _get_client() if provider == "openai_compat" else _get_client(provider)
     if not client:
         yield "OpenAI-compatible AI is not configured."
         return
 
-    target_model = model or config.model
+    target_model = select_model(provider, model)
     messages: list[dict[str, str]] = [
         {"role": "system", "content": POSTMORTEM_PROMPT},
         {"role": "user", "content": f"Activity Details:\n{activity_context}"},
     ]
 
     try:
+        if uses_responses_api(provider, target_model):
+            yield from _response_stream(client, target_model, messages)
+            return
         stream = client.chat.completions.create(
             model=target_model,
             messages=messages,  # type: ignore[arg-type]
