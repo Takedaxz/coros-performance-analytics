@@ -398,9 +398,9 @@ function PhaseRow({ badge, title, description, duration, avgHr, heartRateRecover
 
 function formatPace(speedMps: number): string {
   if (speedMps <= 0) return "--";
-  const paceSecsPerKm = 1000 / speedMps;
+  const paceSecsPerKm = Math.round(1000 / speedMps);
   const min = Math.floor(paceSecsPerKm / 60);
-  const sec = Math.round(paceSecsPerKm % 60);
+  const sec = paceSecsPerKm % 60;
   return `${min}:${sec.toString().padStart(2, "0")}`;
 }
 

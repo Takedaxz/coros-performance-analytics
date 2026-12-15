@@ -197,9 +197,14 @@ export default function DashboardPage() {
 
   const latestHealth = data.health[0] || {};
   const latestStepsHealth =
-    data.latest_steps?.steps != null
+    data.latest_steps
       ? data.latest_steps
       : data.health.find((health) => health.steps != null);
+  const latestStepsDate = latestStepsHealth
+    ? new Date(`${latestStepsHealth.date}T00:00:00`).toLocaleDateString(
+        "en-US", { month: "short", day: "numeric" },
+      )
+    : "No daily data";
   const latestSleep = data.sleep.find((sleep) => !sleep.is_nap);
   const latestSleepDate = latestSleep?.sleep_start?.slice(0, 10);
   const napSeconds = latestSleepDate
@@ -258,7 +263,7 @@ export default function DashboardPage() {
       { type: 5, label: "5K", distance_m: 5_000 },
       { type: 4, label: "10K", distance_m: 10_000 },
       { type: 2, label: "Half Marathon", distance_m: 21_097.5 },
-      { type: 13, label: "Marathon", distance_m: 42_195 },
+      { type: 1, label: "Marathon", distance_m: 42_195 },
     ];
     const achievedMap = new Map(activeRecordGroup.records.map((record) => [record.type, record]));
     const list: PersonalRecord[] = STANDARD_PERSONAL_RECORDS.map((std) => {
@@ -444,14 +449,7 @@ export default function DashboardPage() {
                   <div className="daily-telemetry-reading">
                     <div>
                       <span>Steps</span>
-                      <small>
-                        {latestStepsHealth
-                          ? new Date(`${latestStepsHealth.date}T00:00:00`).toLocaleDateString(
-                              "en-US",
-                              { month: "short", day: "numeric" },
-                            )
-                          : "No daily data"}
-                      </small>
+                      <small>{latestStepsDate}</small>
                     </div>
                     <strong>{latestStepsHealth?.steps?.toLocaleString() || "--"}</strong>
                   </div>
@@ -459,7 +457,7 @@ export default function DashboardPage() {
                   <div className="daily-telemetry-reading">
                     <div>
                       <span>Active energy</span>
-                      <small>{latestStepsHealth ? "Today" : "No daily data"}</small>
+                      <small>{latestStepsDate}</small>
                     </div>
                     <strong>{latestStepsHealth?.active_calories_kcal?.toLocaleString() || "--"}<em>kcal</em></strong>
                   </div>

@@ -11,6 +11,7 @@ import ThemeToggle from "@/components/ThemeToggle";
 import PdfViewer from "@/components/PdfViewer";
 import PdfThumbnail from "@/components/PdfThumbnail";
 import ImageViewer from "@/components/ImageViewer";
+import ZeppConnectionRow from "@/components/ZeppConnectionRow";
 import type { SyncStatus } from "@/lib/types";
 
 interface UserGoal {
@@ -683,6 +684,8 @@ export default function SettingsPage() {
                     </button>
                   )}
                 </div>
+
+                <ZeppConnectionRow apiBase={apiBase} />
 
                 <div className="settings-sync-facts">
                   <div>

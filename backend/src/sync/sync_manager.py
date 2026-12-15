@@ -55,7 +55,7 @@ _PERSONAL_RECORDS = {
     5: ("5K", 5_000),
     4: ("10K", 10_000),
     2: ("Half Marathon", 21_097.5),
-    13: ("Marathon", 42_195),
+    1: ("Marathon", 42_195),
 }
 
 _TRAINING_DISTRIBUTION_FIELDS = {

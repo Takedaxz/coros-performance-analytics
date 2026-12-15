@@ -3786,7 +3786,7 @@ table.data-table .lap-split-table tr:hover td {
   position: relative;
 }
 
-.plan-calendar-source-switch::before {
+.plan-calendar-source-switch:not(:disabled)::before {
   background: var(--color-bg-card);
   border-radius: var(--radius-full);
   box-shadow: var(--shadow-sm);

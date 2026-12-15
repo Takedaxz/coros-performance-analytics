@@ -3,7 +3,7 @@
 from functools import cache
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     # --- COROS MCP (OAuth for sleep data) ---
     coros_mcp_url: str = "https://mcpus.coros.com/mcp"
     coros_mcp_redirect_uri: str = "http://localhost:8000/auth/coros-mcp/callback"
+
+    # --- Zepp ---
+    zepp_app_token: SecretStr = SecretStr("")
+    zepp_user_id: str = ""
+    zepp_region_host: str = ""
+    zeppbridge_api_token: str = ""
+    terra_dev_id: str = ""
+    terra_api_key: str = ""
+    zepp_return_url: str = "http://localhost:3000/settings"
 
     # --- Gemini AI ---
     gemini_api_key: str = ""

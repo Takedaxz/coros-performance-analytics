@@ -23,6 +23,7 @@ export interface HealthDay {
   date: string;
   resting_hr_bpm?: number;
   overnight_hrv_avg_ms?: number;
+  hrv_source?: "coros" | "zepp" | null;
   hrv_7d_sma?: number;
   recovery_vendor?: number;
   steps?: number;

@@ -24,6 +24,24 @@ interface TrainingEvent {
 }
 
 type CalendarSource = "ical" | "coros";
+const CALENDAR_SOURCE_KEY = "coros-training-calendar-source";
+const CALENDAR_EVENTS_KEY = "coros-training-calendar-events:";
+
+function readCalendarSnapshot(source: CalendarSource, range: string): TrainingEvent[] | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(CALENDAR_EVENTS_KEY + source) ?? "null");
+    if (saved?.range !== range || !Array.isArray(saved.events)) return null;
+    return saved.events.every((event: Partial<TrainingEvent> | null) =>
+      event !== null && typeof event.uid === "string" &&
+      typeof event.summary === "string" && typeof event.start === "string" &&
+      typeof event.end === "string" && typeof event.location === "string" &&
+      typeof event.description === "string" && typeof event.event_type === "string" &&
+      typeof event.is_all_day === "boolean",
+    ) ? saved.events : null;
+  } catch {
+    return null;
+  }
+}
 type WorkoutEditorMode = "library" | "structured";
 type WorkoutSport = "run" | "ride" | "swim" | "strength" | "trail_run" | "indoor_climb" | "bouldering" | "xc_ski" | "hyrox";
 type WorkoutTarget = "time" | "distance" | "load" | "hr_recovery" | "reps" | "open" | "elevation_gain" | "routes";
@@ -589,9 +607,9 @@ export default function TrainingPlanPage() {
   const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
   const [anchor, setAnchor] = useState(() => new Date());
   const [selectedDate, setSelectedDate] = useState(() => localDateKey(new Date()));
-  const [source, setSource] = useState<CalendarSource>("coros");
+  const [source, setSource] = useState<CalendarSource | null>(null);
   const [events, setEvents] = useState<TrainingEvent[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [loadedCalendarKey, setLoadedCalendarKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [calendarMoveNotice, setCalendarMoveNotice] = useState<CalendarMoveNotice | null>(null);
   const [draggedCalendarWorkout, setDraggedCalendarWorkout] = useState<TrainingEvent | null>(null);
@@ -623,11 +641,51 @@ export default function TrainingPlanPage() {
   const [workoutError, setWorkoutError] = useState("");
   const [hrProfile, setHrProfile] = useState<HeartRateProfile | null>(null);
   const editRequestRef = useRef<AbortController | null>(null);
+  const corosCalendarRequest = useRef<AbortController | null>(null);
 
   const days = useMemo(() => calendarDays(anchor), [anchor]);
   const firstDate = days[0];
   const lastDate = days[days.length - 1];
   const todayKey = localDateKey(today);
+  const calendarRange = `${apiBase}:${localDateKey(firstDate)}:${localDateKey(lastDate)}`;
+  const calendarKey = `${source}:${calendarRange}`;
+  const hasCalendar = loadedCalendarKey === calendarKey;
+  const isLoading = !hasCalendar && !error;
+
+  function invalidateCorosCalendar() {
+    corosCalendarRequest.current?.abort();
+    try {
+      sessionStorage.removeItem(CALENDAR_EVENTS_KEY + "coros");
+    } catch {
+      // The browser may block access to session storage.
+    }
+  }
+
+  useEffect(() => {
+    let saved = new URLSearchParams(window.location.search).get("source");
+    if (saved !== "ical" && saved !== "coros") {
+      try {
+        saved = localStorage.getItem(CALENDAR_SOURCE_KEY);
+      } catch {
+        // Browser storage can be unavailable.
+      }
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Restore a browser-only preference after hydration.
+    setSource(saved === "ical" ? "ical" : "coros");
+  }, []);
+
+  function toggleCalendarSource() {
+    const next = source === "ical" ? "coros" : "ical";
+    setSource(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set("source", next);
+    window.history.replaceState(window.history.state, "", url);
+    try {
+      localStorage.setItem(CALENDAR_SOURCE_KEY, next);
+    } catch {
+      // The selection still works for this visit.
+    }
+  }
 
   useEffect(() => {
     async function fetchHeartRateProfile() {
@@ -676,28 +734,50 @@ export default function TrainingPlanPage() {
   }, []);
 
   useEffect(() => {
-    async function fetchCalendarData() {
-      setIsLoading(true);
+    if (source === null) return;
+    const controller = new AbortController();
+    if (source === "coros") corosCalendarRequest.current = controller;
+
+    const fetchCalendarData = async () => {
       setError("");
+      const cached = readCalendarSnapshot(source, calendarRange);
+      const cachedJson = cached === null ? null : JSON.stringify(cached);
+      if (cached !== null) {
+        setEvents(cached);
+        setLoadedCalendarKey(calendarKey);
+      }
       const daysBack = Math.max(0, daysBetween(firstDate, today));
       const daysForward = Math.max(0, daysBetween(today, lastDate));
-      const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
       try {
         const eventsResponse = await fetch(
-          `${apiBase}/api/training-plan/events?days_back=${daysBack}&days_forward=${daysForward}&source=${source}`
+          `${apiBase}/api/training-plan/events?days_back=${daysBack}&days_forward=${daysForward}&source=${source}`,
+          { signal: controller.signal },
         );
         if (!eventsResponse.ok) throw new Error(`HTTP ${eventsResponse.status}`);
         const eventData: TrainingEvent[] = await eventsResponse.json();
-        setEvents(eventData);
+        if (controller.signal.aborted) return;
+        if (JSON.stringify(eventData) !== cachedJson) {
+          setEvents(eventData);
+          setLoadedCalendarKey(calendarKey);
+          try {
+            sessionStorage.setItem(
+              CALENDAR_EVENTS_KEY + source,
+              JSON.stringify({ range: calendarRange, events: eventData }),
+            );
+          } catch {
+            // The network result is still visible when storage is unavailable.
+          }
+        }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "Failed to load calendar.");
-      } finally {
-        setIsLoading(false);
+        if (!controller.signal.aborted) {
+          setError(cause instanceof Error ? cause.message : "Failed to load calendar.");
+        }
       }
-    }
+    };
     void fetchCalendarData();
-  }, [firstDate, lastDate, source]);
+    return () => controller.abort();
+  }, [apiBase, calendarKey, calendarRange, firstDate, lastDate, source, today]);
 
   useEffect(() => {
     if (!calendarMoveNotice || calendarMoveNotice.kind === "pending") return;
@@ -860,6 +940,7 @@ export default function TrainingPlanPage() {
   };
   const saveWorkout = async () => {
     if (!workoutDraft) return;
+    invalidateCorosCalendar();
     const draft = { ...workoutDraft, name: workoutDraft.name.trim() || "Structured Workout" };
     const previous = editingUid ? events.find((event) => event.uid === editingUid) : undefined;
     const pendingUid = `pending:${Date.now()}`;
@@ -912,6 +993,7 @@ export default function TrainingPlanPage() {
   const moveWorkoutToDate = async (uid: string, date: string) => {
     const previous = events.find((event) => event.uid === uid);
     if (!previous) return;
+    invalidateCorosCalendar();
     const optimistic = { ...previous, start: date, end: date };
     setEvents((current) => current.map((event) => event.uid === uid ? optimistic : event));
     setSelectedDate(date);
@@ -935,6 +1017,7 @@ export default function TrainingPlanPage() {
     const target = copyTarget;
     const source = events.find((event) => event.uid === target.uid);
     if (!source) return;
+    invalidateCorosCalendar();
     setCopyTarget(null);
     setCalendarMoveNotice({ kind: "pending", message: `Copying ${source.summary}…` });
     try {
@@ -999,6 +1082,7 @@ export default function TrainingPlanPage() {
     }
     const previous = events.find((event) => event.uid === target.uid);
     if (!previous) return;
+    invalidateCorosCalendar();
     setEvents((current) => current.filter((event) => event.uid !== target.uid));
     setCalendarMoveNotice({ kind: "pending", message: `Deleting ${previous.summary}…` });
     void deleteWorkout(target.uid).then(
@@ -1173,12 +1257,13 @@ export default function TrainingPlanPage() {
           </PageTitle>
           <div className="plan-calendar-controls">
             <button
-              className={`plan-calendar-source-switch is-${source}`}
+              className={`plan-calendar-source-switch${source ? ` is-${source}` : ""}`}
               type="button"
               role="switch"
               aria-checked={source === "coros"}
-              aria-label={`Calendar source: ${source === "coros" ? "COROS Calendar" : "iCal"}`}
-              onClick={() => setSource(source === "ical" ? "coros" : "ical")}
+              aria-label={source === null ? "Calendar source" : `Calendar source: ${source === "ical" ? "iCal" : "COROS Calendar"}`}
+              disabled={source === null}
+              onClick={toggleCalendarSource}
             >
               <span>COROS</span>
               <span>iCal</span>
@@ -1194,7 +1279,7 @@ export default function TrainingPlanPage() {
             <h1>{monthLabel}</h1>
           </div>
 
-          {error && <div className="plan-calendar-message error">Calendar unavailable: {error}</div>}
+          {error && <div className="plan-calendar-message error">{hasCalendar ? "Could not refresh calendar" : "Calendar unavailable"}: {error}</div>}
           {calendarMoveNotice && <div className={`plan-calendar-move-toast is-${calendarMoveNotice.kind}`} role={calendarMoveNotice.kind === "error" ? "alert" : "status"} aria-live={calendarMoveNotice.kind === "error" ? "assertive" : "polite"}><span />{calendarMoveNotice.message}</div>}
           {isLoading && (
             <div className="plan-calendar-layout plan-calendar-skeleton" aria-label="Loading calendar" aria-busy="true">
@@ -1219,7 +1304,7 @@ export default function TrainingPlanPage() {
             </div>
           )}
 
-          {!isLoading && !error && (
+          {hasCalendar && (
             <div className="plan-calendar-layout">
               <section className="plan-calendar-grid" aria-label={`${monthLabel} training calendar`}>
                 <div className="plan-calendar-weekdays">

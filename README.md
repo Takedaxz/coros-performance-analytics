@@ -205,7 +205,55 @@ Track progress via the SSE stream or the UI progress indicator.
 
 ## Configuration
 
-All settings are in `.env` (copy from `.env.example`):
+### Optional Zepp health data for the desktop app
+
+#### Direct sync
+
+Set `ZEPP_APP_TOKEN`, `ZEPP_USER_ID`, and `ZEPP_REGION_HOST` in the COROS Core
+server's `.env`, then restart the backend. Use the App Token, numeric account
+ID, and regional host from your own Zepp sign-in. The ZeppBridge project
+documents how to obtain the App Token from a browser sign-in to Zepp.
+[Zepp account credentials guide](https://github.com/lingcang728/ZeppBridge/blob/v3.4.1/docs/guides/docker.md#getting-the-credentials-in)
+
+In **Settings → Connections**, choose **Sync Zepp** to check the connection.
+The server then polls Zepp directly during scheduled sync. The direct connection
+takes precedence when its token is configured. Replace the token when Zepp
+rejects it. Direct sync uses the Advanced data interface, which can change.
+Endpoint and field mappings are adapted from ZeppBridge 3.4.1 under the
+[MIT license](backend/licenses/ZeppBridge-MIT.txt).
+
+#### ZeppBridge setup
+
+Use [ZeppBridge 3.4.1](https://github.com/lingcang728/ZeppBridge/releases/tag/v3.4.1)
+for free automatic sync on the same Mac as the COROS Core backend.
+
+1. Sign in once in ZeppBridge. Enable **Advanced data** for overnight HRV and
+   daily health readings, then set an automatic sync interval.
+2. Enable the **Local API** in ZeppBridge. Copy its token into
+   `ZEPPBRIDGE_API_TOKEN` in the COROS Core server's `.env` and restart the backend.
+3. Leave ZeppBridge running. COROS Core reads its local API on port 43921 and
+   updates in the background. **Settings → Connections → Sync Zepp** can check
+   the connection immediately.
+
+COROS readings take precedence for each day and metric. Zepp fills gaps in
+sleep, overnight HRV, resting heart rate, steps, and active calories on the
+desktop health screens. Overnight HRV is averaged from RMSSD samples during the
+recorded sleep interval. Metrics depend on what the Zepp account provides.
+[ZeppBridge Local API reference](https://github.com/lingcang728/ZeppBridge/blob/main/docs/guides/self-hosted-pull.md)
+
+#### Terra setup
+
+Enable Zepp in your Terra dashboard, add `TERRA_DEV_ID` and `TERRA_API_KEY` to the
+server's `.env`, and restart the backend. Set `ZEPP_RETURN_URL` if the desktop
+Settings page uses an address other than `http://localhost:3000/settings`.
+Open **Settings → Connections → Connect Zepp**, authorize in Terra, and select
+**Sync Zepp** when you return.
+
+Keep the desktop backend on your private network. [Terra’s Zepp integration](https://tryterra.co/integrations/zepp)
+
+### Environment settings
+
+All settings are in `.env` (copy from `.env.example`).
 
 | Variable | Required | Default | Description |
 |---|---|---|---|

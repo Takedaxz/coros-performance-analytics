@@ -408,8 +408,8 @@ export default function SleepPage() {
 
   const hrvData = [...health].reverse().map((h) => ({
     date: h.date.slice(5),
-    hrv: h.overnight_hrv_avg_ms || 0,
-    sma: h.hrv_7d_sma || 0,
+    hrv: h.overnight_hrv_avg_ms ?? null,
+    sma: h.hrv_7d_sma ?? null,
   }));
 
   const rhrDays = [...health].reverse().filter((h) => h.resting_hr_bpm != null);
@@ -451,7 +451,7 @@ export default function SleepPage() {
   }));
 
   const hrvStats = useMemo(() => {
-    return computeSeriesStats(hrvData.map((d) => (d.hrv > 0 ? d.hrv : null)));
+    return computeSeriesStats(hrvData.map((d) => d.hrv));
   }, [hrvData]);
 
   const sleepStats = useMemo(() => {
@@ -493,22 +493,21 @@ export default function SleepPage() {
   const latestSleepHours = latestMainSleep && latestMainSleep.duration_s > 0
     ? latestMainSleep.duration_s / 3600
     : null;
-  const restorativeRatio = (sleep: SleepSummary | undefined): number => (
-    sleep && sleep.duration_s > 0
-      ? ((sleep.stage_deep_s || 0) + (sleep.stage_rem_s || 0)) / sleep.duration_s * 100
-      : 0
+  const restorativeRatio = (sleep: SleepSummary | undefined): number | null => (
+    sleep && sleep.duration_s > 0 && sleep.stage_deep_s != null && sleep.stage_rem_s != null
+      ? (sleep.stage_deep_s + sleep.stage_rem_s) / sleep.duration_s * 100
+      : null
   );
-  const latestRestorativeRatio = latestMainSleep && latestMainSleep.duration_s > 0
-    ? restorativeRatio(latestMainSleep)
-    : null;
+  const latestRestorativeRatio = restorativeRatio(latestMainSleep);
   const hrvBaseline = average(priorHealth.flatMap((health) => (
-    health.overnight_hrv_avg_ms == null ? [] : [health.overnight_hrv_avg_ms]
+    health.overnight_hrv_avg_ms == null || health.hrv_source !== latestHealth?.hrv_source
+      ? [] : [health.overnight_hrv_avg_ms]
   )));
   const rhrBaseline = average(priorHealth.flatMap((health) => (
     health.resting_hr_bpm == null ? [] : [health.resting_hr_bpm]
   )));
   const sleepBaseline = average(priorMainSleep.map((sleep) => sleep.duration_s / 3600));
-  const restorativeBaseline = average(priorMainSleep.map(restorativeRatio));
+  const restorativeBaseline = average(priorMainSleep.map(restorativeRatio).filter((value) => value !== null));
   const sleepDelta = latestSleepHours === null || sleepBaseline === null ? null : latestSleepHours - sleepBaseline;
 
   function beginFeelingEdit(date: string, entry: DailyFeeling | undefined) {
@@ -560,7 +559,7 @@ export default function SleepPage() {
           <div className="metrics-grid sleep-summary-metrics">
             <MetricCard
               label="Overnight HRV"
-              value={latestHrv ?? "--"}
+              value={latestHrv === null ? "--" : Math.round(latestHrv)}
               unit={latestHrv !== null ? "ms" : undefined}
               accentColor="var(--color-accent-primary)"
               baselineDelta={comparison(latestHrv, hrvBaseline, "ms")}

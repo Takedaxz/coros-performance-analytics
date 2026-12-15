@@ -18,13 +18,64 @@ from src.db.models import (
     SleepSession,
     SportType,
     User,
+    ZeppHealthDay,
 )
+from src.db.owner import get_owner_id
 from src.metrics.derived import compute_cardio_fitness_age
 
 router = APIRouter()
 
 TrainingVolumeGroup = Literal["week", "month", "year"]
 TRAINING_VOLUME_SPORTS = ("ride", "run", "swim", "strength", "other")
+
+
+def _wellness_values(coros: DailyHealth | None, zepp: ZeppHealthDay | None) -> dict:
+    coros_hrv = coros.overnight_hrv_avg_ms if coros else None
+    coros_rhr = coros.resting_hr_bpm if coros else None
+    coros_steps = coros.steps if coros else None
+    coros_calories = coros.active_calories_kcal if coros else None
+    return {
+        "resting_hr_bpm": coros_rhr if coros_rhr and coros_rhr > 0 else
+        (zepp.resting_hr_bpm if zepp else None),
+        "overnight_hrv_avg_ms": coros_hrv if coros_hrv and coros_hrv > 0 else
+        (zepp.overnight_hrv_avg_ms if zepp else None),
+        "steps": coros_steps if coros_steps is not None else (zepp.steps if zepp else None),
+        "active_calories_kcal": coros_calories if coros_calories is not None else
+        (zepp.active_calories_kcal if zepp else None),
+    }
+
+
+async def _zepp_days(db: AsyncSession, cutoff: date) -> dict[date, ZeppHealthDay]:
+    rows = await db.scalars(
+        select(ZeppHealthDay).where(
+            ZeppHealthDay.user_id == get_owner_id(), ZeppHealthDay.date >= cutoff
+        )
+    )
+    return {row.date: row for row in rows}
+
+
+def _dashboard_sleep(
+    coros_sleep: list[SleepSession], zepp_days: dict[date, ZeppHealthDay]
+) -> list[dict]:
+    present = {(row.sleep_start.date(), row.is_nap) for row in coros_sleep if row.duration_s > 0}
+    sleep = [
+        {
+            "sleep_start": row.sleep_start.isoformat(),
+            "duration_s": row.duration_s,
+            "is_nap": row.is_nap,
+            "stage_deep_s": row.stage_deep_s,
+            "stage_rem_s": row.stage_rem_s,
+            "stage_light_s": row.stage_light_s,
+            "stage_awake_s": row.stage_awake_s,
+            "sleep_quality_vendor": row.sleep_quality_vendor,
+        }
+        for row in coros_sleep if row.duration_s > 0
+    ]
+    sleep.extend(
+        session for day, zepp in zepp_days.items() for session in zepp.sleep
+        if (day, session["is_nap"]) not in present
+    )
+    return sorted(sleep, key=lambda session: session["sleep_start"], reverse=True)
 
 
 def _training_volume_bounds(start_date: date, end_date: date) -> tuple[datetime, datetime]:
@@ -71,15 +122,35 @@ async def dashboard_summary(
     health_result = await db.execute(
         select(DailyHealth).where(DailyHealth.date >= cutoff).order_by(DailyHealth.date.desc())
     )
-    health_days = health_result.scalars().all()
+    health_days = {row.date: row for row in health_result.scalars()}
+    zepp_days = await _zepp_days(db, cutoff)
 
-    latest_steps_result = await db.execute(
+    latest_coros = await db.scalar(
         select(DailyHealth)
-        .where(DailyHealth.steps.is_not(None))
+        .where(or_(DailyHealth.steps.is_not(None), DailyHealth.active_calories_kcal.is_not(None)))
         .order_by(DailyHealth.date.desc())
         .limit(1)
     )
-    latest_steps = latest_steps_result.scalar_one_or_none()
+    latest_zepp = await db.scalar(
+        select(ZeppHealthDay)
+        .where(
+            ZeppHealthDay.user_id == get_owner_id(),
+            or_(ZeppHealthDay.steps.is_not(None), ZeppHealthDay.active_calories_kcal.is_not(None)),
+        )
+        .order_by(ZeppHealthDay.date.desc())
+        .limit(1)
+    )
+    latest_date = max((row.date for row in (latest_coros, latest_zepp) if row), default=None)
+    latest_steps = None
+    if latest_date:
+        values = _wellness_values(
+            latest_coros if latest_coros and latest_coros.date == latest_date else None,
+            latest_zepp if latest_zepp and latest_zepp.date == latest_date else None,
+        )
+        latest_steps = {
+            "date": latest_date.isoformat(), "steps": values["steps"],
+            "active_calories_kcal": values["active_calories_kcal"],
+        }
 
     # Sleep for period
     sleep_result = await db.execute(
@@ -87,7 +158,7 @@ async def dashboard_summary(
         .where(SleepSession.sleep_start >= cutoff)
         .order_by(SleepSession.sleep_start.desc())
     )
-    sleep_sessions = sleep_result.scalars().all()
+    sleep_sessions = _dashboard_sleep(list(sleep_result.scalars()), zepp_days)
 
     # Latest fitness estimates
     fitness_result = await db.execute(
@@ -136,40 +207,21 @@ async def dashboard_summary(
         ],
         "health": [
             {
-                "date": h.date.isoformat(),
-                "resting_hr_bpm": h.resting_hr_bpm,
-                "overnight_hrv_avg_ms": h.overnight_hrv_avg_ms,
-                "hrv_7d_sma": h.hrv_7d_sma,
-                "recovery_vendor": h.recovery_vendor,
-                "steps": h.steps,
-                "readiness_score_app": h.readiness_score_app,
-                "strain_score_app": h.strain_score_app,
-                "anomaly_flags": h.anomaly_flags,
+                "date": day.isoformat(),
+                **_wellness_values(h, zepp_days.get(day)),
+                "hrv_source": "coros" if h and (h.overnight_hrv_avg_ms or 0) > 0 else
+                ("zepp" if day in zepp_days and zepp_days[day].overnight_hrv_avg_ms else None),
+                "hrv_7d_sma": h.hrv_7d_sma if h and (h.overnight_hrv_avg_ms or 0) > 0 else None,
+                "recovery_vendor": h.recovery_vendor if h else None,
+                "readiness_score_app": h.readiness_score_app if h else None,
+                "strain_score_app": h.strain_score_app if h else None,
+                "anomaly_flags": h.anomaly_flags if h else None,
             }
-            for h in health_days
+            for day in sorted(health_days.keys() | zepp_days.keys(), reverse=True)
+            for h in [health_days.get(day)]
         ],
-        "latest_steps": (
-            {
-                "date": latest_steps.date.isoformat(),
-                "steps": latest_steps.steps,
-                "active_calories_kcal": latest_steps.active_calories_kcal,
-            }
-            if latest_steps
-            else None
-        ),
-        "sleep": [
-            {
-                "sleep_start": s.sleep_start.isoformat(),
-                "duration_s": s.duration_s,
-                "is_nap": s.is_nap,
-                "stage_deep_s": s.stage_deep_s,
-                "stage_rem_s": s.stage_rem_s,
-                "stage_light_s": s.stage_light_s,
-                "stage_awake_s": s.stage_awake_s,
-                "sleep_quality_vendor": s.sleep_quality_vendor,
-            }
-            for s in sleep_sessions
-        ],
+        "latest_steps": latest_steps,
+        "sleep": sleep_sessions,
         "fitness": {
             "vo2max": latest_fitness.vo2max_vendor if latest_fitness else None,
             "vo2max_30d_avg": float(vo2max_30d_avg) if vo2max_30d_avg is not None else None,
@@ -526,13 +578,12 @@ async def daily_health_trends(
         .where(DailyHealth.date >= cutoff)
         .order_by(DailyHealth.date.asc())
     )
-    rows = result.scalars().all()
+    rows = {row.date: row for row in result.scalars()}
+    zepp = await _zepp_days(db, cutoff)
     return [
         {
-            "date": str(r.date),
-            "steps": r.steps,
-            "active_calories_kcal": r.active_calories_kcal,
-            "resting_hr_bpm": r.resting_hr_bpm,
+            "date": str(day),
+            **_wellness_values(rows.get(day), zepp.get(day)),
         }
-        for r in rows
+        for day in sorted(rows.keys() | zepp.keys())
     ]

@@ -438,6 +438,32 @@ class DailyHealth(Base):
 
 
 # ---------------------------------------------------------------------------
+# Zepp wellness
+# ---------------------------------------------------------------------------
+
+
+class ZeppConnection(Base):
+    __tablename__ = "zepp_connections"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    reference_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    terra_user_id: Mapped[str | None] = mapped_column(UUID(as_uuid=False), nullable=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ZeppHealthDay(Base):
+    __tablename__ = "zepp_health_days"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    date: Mapped[date] = mapped_column(Date, primary_key=True)
+    resting_hr_bpm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    overnight_hrv_avg_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    active_calories_kcal: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sleep: Mapped[list[dict[str, str | int | bool | None]]] = mapped_column(JSON, nullable=False)
+
+
+# ---------------------------------------------------------------------------
 # Athlete-reported daily feeling
 # ---------------------------------------------------------------------------
 
