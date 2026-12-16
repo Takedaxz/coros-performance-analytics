@@ -103,6 +103,21 @@ def test_exercise_video_catalog_keeps_only_official_coros_videos() -> None:
     }
 
 
+def test_exercise_video_catalog_matches_hyrox_draft_labels_to_coros_videos() -> None:
+    carry_url = "https://s3.coros.com/source/exercise_gif/365/farmers_walk.mp4"
+    lunge_url = "https://s3.coros.com/source/exercise_gif/345/dumbbell_lunges.mp4"
+    row_url = "https://s3.coros.com/source/exercise_gif/245/indoor_rower.mp4"
+    videos = _exercise_video_catalog([
+        {"id": "365", "name": "T1310", "overview": "Farmers Walk", "videoUrl": carry_url},
+        {"id": "345", "name": "T1064", "overview": "Dumbbell Lunges", "videoUrl": lunge_url},
+        {"id": "245", "name": "T1207", "overview": "Indoor Rower", "videoUrl": row_url},
+    ])
+
+    assert videos["farmerscarry"] == videos["farmerswalk"] == carry_url
+    assert videos["sandbaglunges"] == videos["dumbbelllunges"] == lunge_url
+    assert videos["rowerg"] == videos["indoorrower"] == row_url
+
+
 def test_parse_coros_schedule_normalizes_calendar_workouts() -> None:
     events = _parse_coros_schedule(
         {
@@ -343,8 +358,8 @@ def test_structured_hyrox_workout_preserves_coros_station_identity() -> None:
                     value=100,
                 )
                 for name in (
-                    "Ski Erg", "Sled Push", "Sled Pull", "Burpee Broad Jumps",
-                    "Indoor Rower", "Farmer's Carry", "Sandbag Lunges", "Wall Balls",
+                    "Ski Erg", "Sled Push (Light)", "Sled Pull (Light)", "Burpee Broad Jumps",
+                    "RowErg", "Farmer's Carry (Light)", "Sandbag Lunges (Light)", "Wall Balls",
                 )
             ],
         )
@@ -705,21 +720,36 @@ def test_strength_editor_does_not_turn_sets_into_step_repeats() -> None:
     assert draft.steps[0].repeats == 1
 
 
-def test_library_editor_uses_coros_exercise_labels_for_hyrox_steps() -> None:
-    draft = _draft_from_program(
-        "library:1",
-        "20260811",
-        {
+def test_calendar_preserves_coros_hyrox_station_identity() -> None:
+    (event,) = _parse_coros_schedule({
+        "entities": [{"happenDay": "20260811", "idInPlan": 7}],
+        "programs": [{
+            "idInPlan": 7,
             "name": "Hyrox",
             "sportType": 9,
             "exercises": [
-                {"exerciseType": 2, "targetType": 5, "targetValue": 100_000, "name": "T1", "exerciseName": "Ski Erg"},
-                {"exerciseType": 2, "targetType": 5, "targetValue": 5_000, "displayName": "sid_hyrox_sled_push"},
+                {
+                    "exerciseType": 2,
+                    "targetType": 5,
+                    "targetValue": 100_000,
+                    "name": "T1393",
+                    "originId": "476760420131192832",
+                    "exerciseName": "Ski Erg",
+                },
+                {
+                    "exerciseType": 2,
+                    "targetType": 5,
+                    "targetValue": 5_000,
+                    "displayName": "sid_hyrox_sled_push",
+                },
             ],
-        },
-    )
+        }],
+    })
 
-    assert [step.name for step in draft.steps] == ["Ski Erg", "Sled Push"]
+    assert event.event_type == "hyrox"
+    assert [step.name for step in event.workout_steps] == ["Ski Erg", "Sled Push"]
+    assert event.workout_steps[0].exercise_code == "T1393"
+    assert event.workout_steps[0].exercise_id == "476760420131192832"
 
 
 def test_repeat_group_round_trips_between_coros_program_and_editor() -> None:

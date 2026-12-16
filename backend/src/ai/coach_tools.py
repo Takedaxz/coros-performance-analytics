@@ -309,7 +309,11 @@ def _calendar_change_proposal(
         return {"error": "uid must be a COROS calendar event returned by get_training_plan"}
     if action in {"create", "update"}:
         # Avoid importing the routes package during AI module initialization.
-        from src.api.routes.training_plan_routes import CorosWorkoutDraft, _build_coros_program
+        from src.api.routes.training_plan_routes import (
+            CorosWorkoutDraft,
+            _build_coros_program,
+            _hyrox_exercise_key,
+        )
 
         try:
             workout = CorosWorkoutDraft.model_validate(draft)
@@ -317,6 +321,17 @@ def _calendar_change_proposal(
             return {"error": f"invalid workout draft: {exc.errors()[0]['msg']}"}
         if workout.sport == "swim" and workout.pool_length_m is None:
             return {"error": "pool_length_m is required for a pool swim workout."}
+        if workout.sport == "hyrox":
+            for step in workout.steps:
+                if step.kind == "training" and _hyrox_exercise_key(step) is None:
+                    return {
+                        "error": (
+                            f"Unrecognized COROS HYROX station: {step.name!r}. "
+                            "Use Run, SkiErg, Sled Push, Sled Pull, Burpee Broad Jumps, "
+                            "RowErg, Farmer's Carry, Sandbag Lunges, or Wall Balls. "
+                            "If there is no match, ask the athlete before changing the workout."
+                        )
+                    }
         repeat_error = _repeat_group_error(workout)
         if repeat_error:
             return {"error": repeat_error}

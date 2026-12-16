@@ -504,7 +504,8 @@ export default function SleepPage() {
       ? [] : [health.overnight_hrv_avg_ms]
   )));
   const rhrBaseline = average(priorHealth.flatMap((health) => (
-    health.resting_hr_bpm == null ? [] : [health.resting_hr_bpm]
+    health.resting_hr_bpm == null || health.rhr_source !== latestHealth?.rhr_source
+      ? [] : [health.resting_hr_bpm]
   )));
   const sleepBaseline = average(priorMainSleep.map((sleep) => sleep.duration_s / 3600));
   const restorativeBaseline = average(priorMainSleep.map(restorativeRatio).filter((value) => value !== null));

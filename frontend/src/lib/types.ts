@@ -24,8 +24,10 @@ export interface HealthDay {
   resting_hr_bpm?: number;
   overnight_hrv_avg_ms?: number;
   hrv_source?: "coros" | "zepp" | null;
+  rhr_source?: "coros" | "zepp" | null;
   hrv_7d_sma?: number;
   recovery_vendor?: number;
+  recovery_score_app?: number | null;
   steps?: number;
   active_calories_kcal?: number;
   readiness_score_app?: number;

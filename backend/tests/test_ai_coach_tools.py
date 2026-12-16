@@ -118,6 +118,33 @@ def test_calendar_change_proposal_validates_a_draft_without_writing() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("name", "target", "expected_error"),
+    [
+        ("RowErg", "distance", None),
+        ("Wall Balls (Light)", "distance", "must use a reps target"),
+        ("SkiErg", "reps", "must use a distance target"),
+        ("Custom station", "distance", "Unrecognized COROS HYROX station"),
+    ],
+)
+def test_hyrox_proposal_validates_station_identity_and_target(
+    name: str, target: str, expected_error: str | None,
+) -> None:
+    result = _calendar_change_proposal(
+        "create",
+        draft={
+            "date": "2026-12-17",
+            "name": "HYROX Technique",
+            "sport": "hyrox",
+            "steps": [{"kind": "training", "name": name, "target": target, "value": 15}],
+        },
+    )
+    if expected_error:
+        assert expected_error in result["error"]
+    else:
+        assert result["pending_confirmation"] is True
+
+
 def test_calendar_change_proposal_rejects_an_interval_without_rest_group() -> None:
     result = _calendar_change_proposal(
         "create",

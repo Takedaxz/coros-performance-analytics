@@ -18,7 +18,7 @@ interface TrainingEvent {
   end: string;
   description: string;
   location: string;
-  event_type: "run" | "ride" | "strength" | "swim" | "yoga" | "pilates" | "race" | "other";
+  event_type: "run" | "ride" | "strength" | "swim" | "yoga" | "pilates" | "race" | "hyrox" | "other";
   is_all_day: boolean;
   workout_steps?: WorkoutStepForm[];
 }
@@ -951,7 +951,7 @@ export default function TrainingPlanPage() {
       end: draft.date,
       description: draft.description,
       location: "",
-      event_type: draft.sport === "ride" ? "ride" : draft.sport === "swim" ? "swim" : draft.sport === "strength" || draft.sport === "hyrox" ? "strength" : "run",
+      event_type: draft.sport === "ride" || draft.sport === "swim" || draft.sport === "strength" || draft.sport === "hyrox" ? draft.sport : "run",
       is_all_day: true,
       workout_steps: draft.steps,
     };

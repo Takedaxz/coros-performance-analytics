@@ -213,7 +213,8 @@ export default function DashboardPage() {
         .reduce((total, sleep) => total + sleep.duration_s, 0)
     : 0;
   const restingHrBaseline = data.health.filter(
-    (health) => health.date !== latestHealth.date && typeof health.resting_hr_bpm === "number",
+    (health) => health.date !== latestHealth.date && health.rhr_source === latestHealth.rhr_source
+      && typeof health.resting_hr_bpm === "number",
   );
   const restingHrDelta =
     typeof latestHealth.resting_hr_bpm === "number" && restingHrBaseline.length > 0
@@ -221,14 +222,21 @@ export default function DashboardPage() {
         restingHrBaseline.reduce((sum, health) => sum + (health.resting_hr_bpm || 0), 0) /
           restingHrBaseline.length
       : null;
-  const recoveryScore =
-    typeof latestHealth.recovery_vendor === "number" ? latestHealth.recovery_vendor : null;
+  const usesZeppRecoveryData =
+    latestHealth.hrv_source === "zepp" || latestHealth.rhr_source === "zepp";
+  const recoveryScore = usesZeppRecoveryData
+    ? latestHealth.recovery_score_app ?? latestHealth.recovery_vendor ?? null
+    : latestHealth.recovery_vendor ?? latestHealth.recovery_score_app ?? null;
+  const sleepRecovery = data.health.find((health) => health.date === latestSleepDate);
+  const sleepRecoveryEstimate = sleepRecovery?.recovery_score_app;
+  const sleepScore = latestSleep?.sleep_quality_vendor ??
+    (sleepRecoveryEstimate == null ? undefined : Math.round(sleepRecoveryEstimate));
   const recoveryMessage =
     recoveryScore === null
-      ? "Sync COROS to see recovery guidance here."
+      ? "Recovery needs a current HRV or resting heart rate reading and enough history."
       : recoveryScore >= 70
-        ? "Recovery is strong. You're cleared for a hard session."
-        : "Parasympathetic tone is steady. Maintain balanced training load.";
+        ? "Recovery is high today."
+        : "Recovery is below the high range today.";
   const strainScore =
     typeof latestHealth.strain_score_app === "number" ? latestHealth.strain_score_app : null;
   const strainStatus =
@@ -474,7 +482,8 @@ export default function DashboardPage() {
                   dateStr={latestSleep?.sleep_start
                     ? new Date(latestSleep.sleep_start).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
                     : "No sleep data"}
-                  score={latestSleep?.sleep_quality_vendor}
+                  score={sleepScore}
+                  statusText={latestSleep?.sleep_quality_vendor == null && sleepScore !== undefined ? "ESTIMATED" : undefined}
                   durationSeconds={latestSleep?.duration_s || 24060}
                   deepSeconds={latestSleep?.stage_deep_s || 3000}
                   remSeconds={latestSleep?.stage_rem_s || 6000}

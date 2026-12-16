@@ -24,7 +24,7 @@ class WidgetSession(BaseModel):
 def require_desktop_request(x_coros_desktop: str = Header(default="")) -> None:
     # A cross-origin form cannot add this header, and browsers preflight requests that do.
     if x_coros_desktop != "1":
-        raise HTTPException(status_code=403, detail="Use desktop Settings to manage Zepp.")
+        raise HTTPException(status_code=403, detail="Use the desktop app to manage Zepp.")
 
 
 @router.get("/status")

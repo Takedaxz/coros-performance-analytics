@@ -98,7 +98,7 @@ export default function SyncButton({ onSyncComplete }: SyncButtonProps) {
         if (!response.ok) return;
         const status: { is_syncing: boolean; active_job_id: string | null; last_sync_error?: string | null } = await response.json();
         if (status.is_syncing && status.active_job_id) {
-          setSyncState({ isSyncing: true, message: "Syncing COROS data...", error: null });
+          setSyncState({ isSyncing: true, message: "Syncing training and health data…", error: null });
           connectToJob(status.active_job_id);
         } else if (status.last_sync_error) {
           setSyncState({ isSyncing: false, message: "", error: status.last_sync_error });
@@ -112,17 +112,18 @@ export default function SyncButton({ onSyncComplete }: SyncButtonProps) {
   const triggerSync = useCallback(async () => {
     if (syncState.isSyncing) return;
 
-    setSyncState({ isSyncing: true, message: "Connecting to COROS...", error: null });
+    setSyncState({ isSyncing: true, message: "Starting sync…", error: null });
 
     try {
       const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
       const response = await fetch(`${apiBase}/api/sync/now`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "X-COROS-Desktop": "1" },
       });
 
       if (!response.ok) {
-        throw new Error(`Sync failed: ${response.status}`);
+        const error = await response.json().catch(() => null);
+        throw new Error(typeof error?.detail === "string" ? error.detail : `Sync failed: ${response.status}`);
       }
 
       const { job_id } = await response.json();
@@ -145,8 +146,8 @@ export default function SyncButton({ onSyncComplete }: SyncButtonProps) {
         disabled={syncState.isSyncing}
         id="sync-now-button"
         aria-busy={syncState.isSyncing}
-        aria-label={syncState.isSyncing ? "Syncing COROS data" : "Sync COROS data"}
-        title={syncState.isSyncing ? "Syncing COROS data" : "Sync COROS data"}
+        aria-label={syncState.isSyncing ? "Syncing training and health data" : "Sync training and health data"}
+        title={syncState.isSyncing ? "Syncing training and health data" : "Sync training and health data"}
       >
         <svg
           viewBox="0 0 24 24"

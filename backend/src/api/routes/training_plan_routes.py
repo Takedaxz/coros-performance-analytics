@@ -24,7 +24,7 @@ settings = get_settings()
 _coros_token_cache: Redis | None = None
 
 _ICAL_URL = "https://p135-caldav.icloud.com/published/2/MTAzNTc1NTUzNDMxMDM1N4gPI9Eruy25g9v9R_Ci0txlHRMQJW0ifWYN4qF0Rbss"
-EventType = Literal["run", "ride", "strength", "swim", "yoga", "pilates", "race", "other"]
+EventType = Literal["run", "ride", "strength", "swim", "yoga", "pilates", "race", "hyrox", "other"]
 ScheduleObject = dict[str, object]
 _COROS_EXERCISE_VIDEO_PREFIX = "/source/exercise_gif/"
 
@@ -155,6 +155,22 @@ _HYROX_TARGET_CONFIG: dict[str, WorkoutTarget] = {
     "sandbaglunges": "distance",
     "wallballs": "reps",
 }
+_HYROX_EXERCISE_ALIASES = {
+    "run": "training",
+    "running": "training",
+    "rowerg": "indoorrower",
+    "rower": "indoorrower",
+    "rowing": "indoorrower",
+    "burpeebroadjump": "burpeebroadjumps",
+    "sandbaglunge": "sandbaglunges",
+    "wallball": "wallballs",
+}
+_HYROX_EXERCISE_CODES = {
+    fields[0].lower(): name for name, fields in _HYROX_EXERCISE_CONFIG.items()
+}
+_HYROX_EXERCISE_IDS = {
+    fields[3]: name for name, fields in _HYROX_EXERCISE_CONFIG.items()
+}
 _STEP_EXERCISE_TYPE: dict[WorkoutStepKind, int] = {
     "warmup": 1,
     "training": 2,
@@ -275,8 +291,9 @@ def _exercise_video_url(value: object) -> str | None:
 
 
 def _exercise_video_catalog(value: object) -> dict[str, str]:
-    """Return the first official COROS demonstration video keyed by exercise name."""
+    """Index official COROS videos by exercise name and HYROX station names."""
     videos: dict[str, str] = {}
+    videos_by_code: dict[str, str] = {}
     for row in _exercise_catalog_rows(value):
         name = next(
             (
@@ -304,6 +321,16 @@ def _exercise_video_catalog(value: object) -> dict[str, str]:
         video_url = next((url for item in candidates if (url := _exercise_video_url(item))), None)
         if video_url:
             videos.setdefault(re.sub(r"[^a-z0-9]+", "", name.lower()), video_url)
+            code = row.get("name")
+            if isinstance(code, str) and code.lower() in _HYROX_EXERCISE_CODES:
+                videos_by_code.setdefault(code.lower(), video_url)
+
+    # Drafts can use race-station names before COROS exercise codes have been assigned.
+    station_keys = {name: name for name in _HYROX_EXERCISE_CONFIG} | _HYROX_EXERCISE_ALIASES
+    for alias, station in station_keys.items():
+        code = _HYROX_EXERCISE_CONFIG[station][0].lower()
+        if url := videos_by_code.get(code):
+            videos.setdefault(alias, url)
     return videos
 
 
@@ -549,7 +576,7 @@ def _schedule_event_type(sport_type: object) -> EventType:
         3: "swim",
         4: "strength",
         5: "run",
-        9: "run",
+        9: "hyrox",
     }
     return event_types.get(sport_type if isinstance(sport_type, int) else 0, "other")
 
@@ -798,19 +825,21 @@ def _intensity_fields(step: CorosWorkoutStep, sport: WorkoutSport) -> ScheduleOb
     }
 
 
-def _hyrox_exercise_fields(step: CorosWorkoutStep) -> tuple[str, int, str, str, int] | None:
-    """Return COROS's station metadata for a known HYROX training step."""
+def _hyrox_exercise_key(step: CorosWorkoutStep) -> str | None:
+    """Resolve a HYROX step to the COROS exercise definition used for writing."""
     if step.kind != "training":
         return None
-    normalized_name = re.sub(r"[^a-z0-9]+", "", step.name.lower())
-    return _HYROX_EXERCISE_CONFIG.get(normalized_name)
-
-
-def _hyrox_target(step: CorosWorkoutStep) -> WorkoutTarget | None:
-    if step.kind != "training":
-        return None
-    normalized_name = re.sub(r"[^a-z0-9]+", "", step.name.lower())
-    return _HYROX_TARGET_CONFIG.get(normalized_name)
+    # Workout cues such as "Sled Push (Light)" do not change station identity.
+    label = re.sub(r"\s*\([^()]*\)\s*$", "", step.name.lower())
+    name = re.sub(r"[^a-z0-9]+", "", label)
+    key = _HYROX_EXERCISE_ALIASES.get(name, name)
+    if key in _HYROX_EXERCISE_CONFIG:
+        return key
+    return (
+        _HYROX_EXERCISE_CODES.get(name)
+        or _HYROX_EXERCISE_CODES.get((step.exercise_code or "").strip().lower())
+        or _HYROX_EXERCISE_IDS.get((step.exercise_id or "").strip())
+    )
 
 
 _DISTANCE_STRENGTH_MOVEMENTS = frozenset({"skierg", "indoorrower", "rower", "t1393", "t1207"})
@@ -937,8 +966,9 @@ def _build_coros_program(draft: CorosWorkoutDraft) -> ScheduleObject:
             target_value = round(step.value)
             distance = 0
             duration = target_value if step.target == "time" else 0
-        hyrox_fields = _hyrox_exercise_fields(step) if draft.sport == "hyrox" else None
-        expected_hyrox_target = _hyrox_target(step) if draft.sport == "hyrox" else None
+        hyrox_key = _hyrox_exercise_key(step) if draft.sport == "hyrox" else None
+        hyrox_fields = _HYROX_EXERCISE_CONFIG[hyrox_key] if hyrox_key else None
+        expected_hyrox_target = _HYROX_TARGET_CONFIG[hyrox_key] if hyrox_key else None
         if expected_hyrox_target is not None and step.target not in {expected_hyrox_target, "open"}:
             raise HTTPException(
                 status_code=422,
@@ -964,8 +994,7 @@ def _build_coros_program(draft: CorosWorkoutDraft) -> ScheduleObject:
         supports_set_rest = draft.sport == "strength" or (
             hyrox_fields is not None and exercise_kind > 0
         )
-        normalized_name = re.sub(r"[^a-z0-9]+", "", step.name.lower())
-        hyrox_metadata = _HYROX_EXERCISE_METADATA.get(normalized_name, {}) if hyrox_fields else {}
+        hyrox_metadata = _HYROX_EXERCISE_METADATA.get(hyrox_key, {}) if hyrox_key else {}
         hyrox_definition_fields: ScheduleObject = (
             {
                 "isDefaultAdd": 0,
@@ -1362,7 +1391,7 @@ def _draft_from_program(
             origin_id = exercise.get("originId")
             exercise_code = (
                 raw_name.strip()
-                if sport == "strength"
+                if sport in {"strength", "hyrox"}
                 and kind == "training"
                 and isinstance(raw_name, str)
                 and re.fullmatch(r"[TS]\d+", raw_name.strip(), re.IGNORECASE)
@@ -1370,7 +1399,7 @@ def _draft_from_program(
             )
             exercise_id = (
                 str(origin_id)
-                if sport == "strength"
+                if sport in {"strength", "hyrox"}
                 and kind == "training"
                 and origin_id is not None
                 and str(origin_id) != "0"

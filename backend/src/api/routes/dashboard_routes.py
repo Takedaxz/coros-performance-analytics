@@ -21,27 +21,33 @@ from src.db.models import (
     ZeppHealthDay,
 )
 from src.db.owner import get_owner_id
-from src.metrics.derived import compute_cardio_fitness_age
+from src.metrics.baselines import compute_rolling_baseline, compute_zscore
+from src.metrics.derived import compute_cardio_fitness_age, compute_recovery_score
 
 router = APIRouter()
 
 TrainingVolumeGroup = Literal["week", "month", "year"]
 TRAINING_VOLUME_SPORTS = ("ride", "run", "swim", "strength", "other")
+RECOVERY_BASELINE_DAYS = 30
+
+
+def _positive_value(value: float | None) -> bool:
+    return value is not None and value > 0
 
 
 def _wellness_values(coros: DailyHealth | None, zepp: ZeppHealthDay | None) -> dict:
-    coros_hrv = coros.overnight_hrv_avg_ms if coros else None
-    coros_rhr = coros.resting_hr_bpm if coros else None
-    coros_steps = coros.steps if coros else None
-    coros_calories = coros.active_calories_kcal if coros else None
+    zepp_hrv = zepp.overnight_hrv_avg_ms if zepp else None
+    zepp_rhr = zepp.resting_hr_bpm if zepp else None
+    zepp_steps = zepp.steps if zepp else None
+    zepp_calories = zepp.active_calories_kcal if zepp else None
     return {
-        "resting_hr_bpm": coros_rhr if coros_rhr and coros_rhr > 0 else
-        (zepp.resting_hr_bpm if zepp else None),
-        "overnight_hrv_avg_ms": coros_hrv if coros_hrv and coros_hrv > 0 else
-        (zepp.overnight_hrv_avg_ms if zepp else None),
-        "steps": coros_steps if coros_steps is not None else (zepp.steps if zepp else None),
-        "active_calories_kcal": coros_calories if coros_calories is not None else
-        (zepp.active_calories_kcal if zepp else None),
+        "resting_hr_bpm": zepp_rhr if _positive_value(zepp_rhr) else
+        (coros.resting_hr_bpm if coros and _positive_value(coros.resting_hr_bpm) else None),
+        "overnight_hrv_avg_ms": zepp_hrv if _positive_value(zepp_hrv) else
+        (coros.overnight_hrv_avg_ms if coros and _positive_value(coros.overnight_hrv_avg_ms) else None),
+        "steps": zepp_steps if zepp_steps is not None else (coros.steps if coros else None),
+        "active_calories_kcal": zepp_calories if zepp_calories is not None else
+        (coros.active_calories_kcal if coros else None),
     }
 
 
@@ -54,10 +60,37 @@ async def _zepp_days(db: AsyncSession, cutoff: date) -> dict[date, ZeppHealthDay
     return {row.date: row for row in rows}
 
 
+def _daily_recovery_score(
+    day: date, coros: dict[date, DailyHealth], zepp: dict[date, ZeppHealthDay]
+) -> float | None:
+    def metric_zscore(metric: Literal["overnight_hrv_avg_ms", "resting_hr_bpm"]) -> float | None:
+        zepp_value = getattr(zepp.get(day), metric, None)
+        source = zepp if _positive_value(zepp_value) else coros
+        current = getattr(source.get(day), metric, None)
+        if current is None or current <= 0:
+            return None
+        history = [
+            value
+            for offset in range(RECOVERY_BASELINE_DAYS, 0, -1)
+            if (value := getattr(source.get(day - timedelta(days=offset)), metric, None))
+            is not None and value > 0
+        ]
+        baseline = compute_rolling_baseline(history)
+        return compute_zscore(current, baseline) if baseline else None
+
+    return compute_recovery_score(
+        metric_zscore("overnight_hrv_avg_ms"), metric_zscore("resting_hr_bpm")
+    )
+
+
 def _dashboard_sleep(
     coros_sleep: list[SleepSession], zepp_days: dict[date, ZeppHealthDay]
 ) -> list[dict]:
-    present = {(row.sleep_start.date(), row.is_nap) for row in coros_sleep if row.duration_s > 0}
+    zepp_sleep = [
+        (day, session) for day, zepp in zepp_days.items() for session in zepp.sleep
+        if isinstance(duration := session["duration_s"], int) and duration > 0
+    ]
+    present = {(day, session["is_nap"]) for day, session in zepp_sleep}
     sleep = [
         {
             "sleep_start": row.sleep_start.isoformat(),
@@ -69,12 +102,10 @@ def _dashboard_sleep(
             "stage_awake_s": row.stage_awake_s,
             "sleep_quality_vendor": row.sleep_quality_vendor,
         }
-        for row in coros_sleep if row.duration_s > 0
+        for row in coros_sleep
+        if row.duration_s > 0 and (row.sleep_start.date(), row.is_nap) not in present
     ]
-    sleep.extend(
-        session for day, zepp in zepp_days.items() for session in zepp.sleep
-        if (day, session["is_nap"]) not in present
-    )
+    sleep.extend(session for _, session in zepp_sleep)
     return sorted(sleep, key=lambda session: session["sleep_start"], reverse=True)
 
 
@@ -119,11 +150,14 @@ async def dashboard_summary(
         }
 
     # Daily health for period
+    history_cutoff = cutoff - timedelta(days=RECOVERY_BASELINE_DAYS)
     health_result = await db.execute(
-        select(DailyHealth).where(DailyHealth.date >= cutoff).order_by(DailyHealth.date.desc())
+        select(DailyHealth).where(
+            DailyHealth.user_id == get_owner_id(), DailyHealth.date >= history_cutoff,
+        )
     )
     health_days = {row.date: row for row in health_result.scalars()}
-    zepp_days = await _zepp_days(db, cutoff)
+    zepp_days = await _zepp_days(db, history_cutoff)
 
     latest_coros = await db.scalar(
         select(DailyHealth)
@@ -158,7 +192,9 @@ async def dashboard_summary(
         .where(SleepSession.sleep_start >= cutoff)
         .order_by(SleepSession.sleep_start.desc())
     )
-    sleep_sessions = _dashboard_sleep(list(sleep_result.scalars()), zepp_days)
+    sleep_sessions = _dashboard_sleep(
+        list(sleep_result.scalars()), {day: row for day, row in zepp_days.items() if day >= cutoff}
+    )
 
     # Latest fitness estimates
     fitness_result = await db.execute(
@@ -181,6 +217,34 @@ async def dashboard_summary(
         if vo2max_30d_values and sex in {"female", "male"}
         else None
     )
+
+    health = []
+    for day in sorted(health_days.keys() | zepp_days.keys(), reverse=True):
+        if day < cutoff:
+            break
+        h, z = health_days.get(day), zepp_days.get(day)
+        hrv_source = (
+            "zepp" if z and _positive_value(z.overnight_hrv_avg_ms) else
+            "coros" if h and _positive_value(h.overnight_hrv_avg_ms) else None
+        )
+        rhr_source = (
+            "zepp" if z and _positive_value(z.resting_hr_bpm) else
+            "coros" if h and _positive_value(h.resting_hr_bpm) else None
+        )
+        health.append(
+            {
+                "date": day.isoformat(),
+                **_wellness_values(h, z),
+                "hrv_source": hrv_source,
+                "rhr_source": rhr_source,
+                "hrv_7d_sma": h.hrv_7d_sma if h and hrv_source == "coros" else None,
+                "recovery_vendor": h.recovery_vendor if h else None,
+                "recovery_score_app": _daily_recovery_score(day, health_days, zepp_days),
+                "readiness_score_app": h.readiness_score_app if h else None,
+                "strain_score_app": h.strain_score_app if h else None,
+                "anomaly_flags": h.anomaly_flags if h else None,
+            }
+        )
 
     return {
         "period_days": days,
@@ -205,21 +269,7 @@ async def dashboard_summary(
             }
             for a in activities
         ],
-        "health": [
-            {
-                "date": day.isoformat(),
-                **_wellness_values(h, zepp_days.get(day)),
-                "hrv_source": "coros" if h and (h.overnight_hrv_avg_ms or 0) > 0 else
-                ("zepp" if day in zepp_days and zepp_days[day].overnight_hrv_avg_ms else None),
-                "hrv_7d_sma": h.hrv_7d_sma if h and (h.overnight_hrv_avg_ms or 0) > 0 else None,
-                "recovery_vendor": h.recovery_vendor if h else None,
-                "readiness_score_app": h.readiness_score_app if h else None,
-                "strain_score_app": h.strain_score_app if h else None,
-                "anomaly_flags": h.anomaly_flags if h else None,
-            }
-            for day in sorted(health_days.keys() | zepp_days.keys(), reverse=True)
-            for h in [health_days.get(day)]
-        ],
+        "health": health,
         "latest_steps": latest_steps,
         "sleep": sleep_sessions,
         "fitness": {

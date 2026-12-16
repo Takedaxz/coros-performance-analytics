@@ -1,12 +1,31 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from src.api.routes.dashboard_routes import _dashboard_sleep, _wellness_values
+from src.api.routes.dashboard_routes import (
+    _daily_recovery_score,
+    _dashboard_sleep,
+    _wellness_values,
+)
 from src.db.models import DailyHealth, SleepSession, ZeppHealthDay
 from src.sync.zepp import DailyRecord, SleepRecord, normalize_days
 
 DAY = date(2026, 12, 1)
 OWNER_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def test_recovery_uses_prior_readings_from_the_same_source() -> None:
+    zepp = {DAY: ZeppHealthDay(overnight_hrv_avg_ms=50)}
+    coros = {
+        DAY - timedelta(days=offset): DailyHealth(overnight_hrv_avg_ms=100)
+        for offset in range(1, 8)
+    }
+    coros[DAY] = DailyHealth(overnight_hrv_avg_ms=100)
+    assert _daily_recovery_score(DAY, coros, zepp) is None
+
+    for offset in range(1, 8):
+        zepp[DAY - timedelta(days=offset)] = ZeppHealthDay(overnight_hrv_avg_ms=41 + offset)
+
+    assert _daily_recovery_score(DAY, coros, zepp) == 100.0
 
 
 def test_terra_maps_only_requested_zepp_measurements() -> None:
@@ -47,41 +66,46 @@ def test_terra_maps_only_requested_zepp_measurements() -> None:
     assert record["sleep"][0]["stage_rem_s"] == 4900
 
 
-def test_coros_value_wins_per_metric_including_zero_steps() -> None:
+def test_zepp_value_wins_per_metric_including_zero_steps() -> None:
     zepp = ZeppHealthDay(
         date=DAY,
-        steps=1200,
+        steps=0,
         active_calories_kcal=90,
         resting_hr_bpm=54,
         overnight_hrv_avg_ms=82,
     )
-    coros = DailyHealth(date=DAY, steps=0, resting_hr_bpm=51, overnight_hrv_avg_ms=0)
+    coros = DailyHealth(
+        date=DAY, steps=1200, resting_hr_bpm=51, overnight_hrv_avg_ms=90, active_calories_kcal=80
+    )
     assert _wellness_values(coros, zepp) == {
         "steps": 0,
         "active_calories_kcal": 90,
-        "resting_hr_bpm": 51,
+        "resting_hr_bpm": 54,
         "overnight_hrv_avg_ms": 82,
     }
-    coros.overnight_hrv_avg_ms = 90
-    coros.active_calories_kcal = 0
+    zepp.overnight_hrv_avg_ms = 0
+    zepp.resting_hr_bpm = None
+    zepp.active_calories_kcal = None
     assert _wellness_values(coros, zepp) == {
         "steps": 0,
-        "active_calories_kcal": 0,
+        "active_calories_kcal": 80,
         "resting_hr_bpm": 51,
         "overnight_hrv_avg_ms": 90,
     }
 
 
-def test_zepp_sleep_fills_a_missing_night_without_adding_to_coros_sleep() -> None:
+def test_zepp_sleep_wins_and_coros_fills_missing_naps() -> None:
     coros = SleepSession(sleep_start=datetime(2026, 12, 1), duration_s=24000, is_nap=False)
     zepp = ZeppHealthDay(
         date=DAY,
         sleep=[{"sleep_start": "2026-12-01T00:00:00", "duration_s": 25000, "is_nap": False}],
     )
-    assert _dashboard_sleep([coros], {DAY: zepp})[0]["duration_s"] == 24000
-    assert len(_dashboard_sleep([coros], {DAY: zepp})) == 1
-    coros.duration_s = 0
     assert _dashboard_sleep([coros], {DAY: zepp}) == zepp.sleep
+    coros_nap = SleepSession(sleep_start=datetime(2026, 12, 1, 13), duration_s=1500, is_nap=True)
+    assert [row["duration_s"] for row in _dashboard_sleep([coros, coros_nap], {DAY: zepp})] == [
+        1500,
+        25000,
+    ]
 
 
 async def test_zeppbridge_fetches_pages_and_only_uses_overnight_rmssd(monkeypatch) -> None:

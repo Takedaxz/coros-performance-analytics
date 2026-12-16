@@ -31,27 +31,17 @@ export default function ZeppConnectionRow({ apiBase }: { apiBase: string }) {
     return () => controller.abort();
   }, [apiBase]);
 
-  async function run(action: "connect" | "sync") {
+  async function connectZepp() {
     setBusy(true);
     setFeedback(undefined);
     try {
-      const response = await fetch(`${apiBase}/api/zepp/${action}`, {
+      const response = await fetch(`${apiBase}/api/zepp/connect`, {
         method: "POST",
         headers: { "X-COROS-Desktop": "1" },
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "Zepp request failed.");
-      if (action === "connect") {
-        window.location.assign(result.url);
-        return;
-      }
-      const refreshed = await fetch(`${apiBase}/api/zepp/status`);
-      if (!refreshed.ok) throw new Error("Zepp synced. Reload to update connection status.");
-      setStatus(await refreshed.json());
-      setFeedback({
-        text: result.days > 0 ? `Synced ${result.days} days from Zepp.` : "Zepp has no recent readings.",
-        error: false,
-      });
+      window.location.assign(result.url);
     } catch (error) {
       setFeedback({
         text: error instanceof Error ? error.message : "Zepp request failed.",
@@ -76,26 +66,19 @@ export default function ZeppConnectionRow({ apiBase }: { apiBase: string }) {
                 status ? "Setup required" : "Status unavailable"}
           </span>
         </div>
-        <p>Fills gaps in COROS sleep, HRV, resting heart rate, steps, and active calories.</p>
+        <p>Uses Zepp first for sleep, HRV, resting heart rate, steps, and active calories.</p>
         {status && !status.configured && (
           <p>Set your Zepp App Token, user ID, and region host on the server.</p>
         )}
-        {status?.pending && <p>After signing in, select Sync Zepp to import your readings.</p>}
+        {status?.pending && <p>After signing in, use Sync on the dashboard.</p>}
         {status?.last_sync_at && <p>Last synced {new Date(status.last_sync_at).toLocaleString()}</p>}
         {feedback && <p role="status" className={`settings-feedback ${feedback.error ? "is-error" : ""}`}>{feedback.text}</p>}
       </div>
-      {status?.configured && (
+      {status?.configured && viaTerra && !status.connected && (
         <div className="settings-actions">
-          {viaTerra && !status.connected && (
-            <button className="btn btn-primary btn-sm" onClick={() => run("connect")} disabled={busy}>
-              Connect Zepp
-            </button>
-          )}
-          {(!viaTerra || status.connected || status.pending) && (
-            <button className="btn btn-secondary btn-sm" onClick={() => run("sync")} disabled={busy}>
-              Sync Zepp
-            </button>
-          )}
+          <button className="btn btn-primary btn-sm" onClick={connectZepp} disabled={busy}>
+            Connect Zepp
+          </button>
         </div>
       )}
     </div>

@@ -8,7 +8,6 @@ from uuid import UUID
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import ValidationError
 
 from src.api.routes import (
     activity_router,
@@ -22,8 +21,6 @@ from src.api.routes import (
 )
 from src.api.routes.zepp_routes import router as zepp_router
 from src.config import get_settings
-from src.db.engine import async_session_factory
-from src.sync.zepp import ZeppSyncError, sync_zepp, zepp_provider
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -39,16 +36,6 @@ async def _scheduled_sync_loop() -> None:
             await run_scheduled_sync()
         except Exception:
             logger.exception("scheduled_sync_failed")
-        if zepp_provider():
-            try:
-                async with async_session_factory.begin() as db:
-                    await sync_zepp(db)
-            except ZeppSyncError as exc:
-                logger.warning("scheduled_zepp_sync_failed: %s", exc)
-            except ValidationError:
-                logger.warning("scheduled_zepp_sync_invalid_response")
-            except Exception:
-                logger.exception("scheduled_zepp_sync_failed")
 
 
 @asynccontextmanager
