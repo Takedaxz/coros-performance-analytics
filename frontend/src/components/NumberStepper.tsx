@@ -7,6 +7,7 @@ interface NumberStepperProps {
   min?: number;
   max?: number;
   step?: number | "any";
+  buttonStep?: number;
   compact?: boolean;
 }
 
@@ -19,11 +20,12 @@ export default function NumberStepper({
   min = 0,
   max,
   step = 1,
+  buttonStep,
   compact = false,
 }: NumberStepperProps) {
   const numericValue = Number(value) || 0;
   const adjust = (direction: -1 | 1) => {
-    const increment = step === "any" ? 1 : step;
+    const increment = buttonStep ?? (step === "any" ? 1 : step);
     const nextValue = Math.min(max ?? Infinity, Math.max(min, numericValue + direction * increment));
     onChange(String(Number(nextValue.toFixed(6))));
   };

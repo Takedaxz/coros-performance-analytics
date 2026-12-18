@@ -221,16 +221,17 @@ function isHyroxFunctionalStation(name: string): boolean {
   return ["skierg", "sledpush", "sledpull", "burpee", "burpeebroadjumps", "indoorrower", "rower", "farmerswalk", "farmerscarry", "dumbbelllunges", "sandbaglunges", "wallballs"].includes(name.toLowerCase().replace(/[^a-z0-9]+/g, ""));
 }
 
-function targetLabel(target: WorkoutTarget): string {
-  return { time: "Time (seconds)", distance: "Distance (km)", load: "Training load", hr_recovery: "HR recovery (bpm)", reps: "Reps", open: "Open", elevation_gain: "Elevation gain (meters)", routes: "Routes" }[target];
+function targetLabel(target: WorkoutTarget, sport: WorkoutSport): string {
+  return { time: "Time (seconds)", distance: sport === "swim" ? "Distance (m)" : "Distance (km)", load: "Training load", hr_recovery: "HR recovery (bpm)", reps: "Reps", open: "Open", elevation_gain: "Elevation gain (meters)", routes: "Routes" }[target];
 }
 
-function targetValueLabel(target: WorkoutTarget): string {
-  return { time: "Duration (min:sec)", distance: "Distance (km)", load: "Training load", hr_recovery: "Recovery heart rate (bpm)", reps: "Repetitions", open: "", elevation_gain: "Elevation gain (meters)", routes: "Routes" }[target];
+function targetValueLabel(target: WorkoutTarget, sport: WorkoutSport): string {
+  if (target === "distance") return targetLabel(target, sport);
+  return { time: "Duration (min:sec)", load: "Training load", hr_recovery: "Recovery heart rate (bpm)", reps: "Repetitions", open: "", elevation_gain: "Elevation gain (meters)", routes: "Routes" }[target];
 }
 
-function formatKilometers(meters: number): string {
-  if (meters > 0 && meters < 1000) {
+function formatWorkoutDistance(meters: number, sport?: WorkoutSport): string {
+  if (sport === "swim" || (meters > 0 && meters < 1000)) {
     return `${meters.toLocaleString(undefined, { maximumFractionDigits: 1 })} m`;
   }
   return `${(meters / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} km`;
@@ -252,9 +253,9 @@ function DurationInput({ seconds, onChange, ariaLabel = "Duration in minutes and
   return <input type="text" inputMode="numeric" placeholder="0:00" value={value} aria-label={ariaLabel} onChange={(event) => { const next = event.target.value; setValue(next); const parsed = parseDuration(next); if (parsed !== null) onChange(parsed); }} onBlur={() => setValue(formatDuration(parseDuration(value) ?? seconds))} />;
 }
 
-function structureValue(step: WorkoutStepForm): string {
+function structureValue(step: WorkoutStepForm, sport?: WorkoutSport): string {
   if (step.target === "time") return formatDuration(step.value);
-  if (step.target === "distance") return formatKilometers(step.value);
+  if (step.target === "distance") return formatWorkoutDistance(step.value, sport);
   if (step.target === "elevation_gain") return `${step.value.toLocaleString()} m`;
   if (step.target === "reps" || step.target === "routes") return `${step.value} ${step.target}`;
   return step.target === "open" ? "Open" : String(step.value);
@@ -375,8 +376,9 @@ function intensityValue(step: WorkoutStepForm, profile?: HeartRateProfile | null
   return `${label} ${value}${unit}`;
 }
 
-function stepSummary(step: WorkoutStepForm, profile?: HeartRateProfile | null): string {
-  const summary = [step.target === "open" ? targetLabel(step.target) : `${targetLabel(step.target)} · ${structureValue(step)}`];
+function stepSummary(step: WorkoutStepForm, sport: WorkoutSport, profile?: HeartRateProfile | null): string {
+  const label = targetLabel(step.target, sport);
+  const summary = [step.target === "open" ? label : `${label} · ${structureValue(step, sport)}`];
   if (step.intensity !== "none" && step.intensity_low !== null && step.intensity_low !== undefined) summary.push(intensityValue(step, profile));
   if (step.kind === "training" && step.sets > 1) summary.push(`${step.sets} sets`);
   if (step.kind === "training" && step.rest_seconds > 0) summary.push(`${formatDuration(step.rest_seconds)} rest`);
@@ -507,7 +509,7 @@ function WorkoutStructure({
     <section className="plan-day-workout-structure">
       <header>
         <strong>Workout structure</strong>
-        {totalDistance > 0 && <span>{formatKilometers(totalDistance)} total</span>}
+        {totalDistance > 0 && <span>{formatWorkoutDistance(totalDistance)} total</span>}
       </header>
       <div className="plan-day-workout-bar" aria-hidden="true">
         {barSteps.map((step, index) => (
@@ -530,7 +532,7 @@ function WorkoutStructure({
             <div className="plan-day-workout-repeat" key={`repeat-${step.repeat_group}`}>
               <header>
                 <strong>Repeat ×{step.repeat_count ?? 1}</strong>
-                <span>{children.map(structureValue).join(" · ")}</span>
+                <span>{children.map((child) => structureValue(child)).join(" · ")}</span>
               </header>
               {children.map((item, childIndex) => card(item, `repeat-${step.repeat_group}-${childIndex}`, true))}
             </div>
@@ -1172,6 +1174,9 @@ export default function TrainingPlanPage() {
   };
   const stepEditor = (step: WorkoutStepForm, index: number, nested = false) => {
     if (!workoutDraft) return null;
+    const sport = workoutDraft.sport;
+    const isSwim = sport === "swim";
+    const valueLabel = targetValueLabel(step.target, sport);
     const targets = targetsFor(workoutDraft.sport, step.kind, step.exercise_code ?? step.name);
     const video = exerciseVideo(step.name, exerciseVideos, exerciseOptions, step.exercise_code);
     const isVideoOpen = activeExerciseVideoStep === index;
@@ -1183,14 +1188,54 @@ export default function TrainingPlanPage() {
     const hasCustomStepTitle = workoutDraft.sport !== "strength" && workoutDraft.sport !== "hyrox";
     const supportsSetRest = step.kind === "training" && (workoutDraft.sport === "strength" || workoutDraft.sport === "hyrox" && isHyroxFunctionalStation(step.name));
     return <article className={`plan-workout-step${isActive ? " is-active" : " is-collapsed"}${isDragging ? " is-dragging" : ""}${isDropTarget ? " is-drop-target" : ""}`} data-step-kind={step.kind} key={`${index}-${step.name}`} onDragOver={(event) => allowWorkoutDrop(event, dragItem)} onDrop={(event) => finishWorkoutDrop(event, dragItem)}>
-      <header className="plan-workout-step-title"><WorkoutDragHandle onDragStart={(event) => beginWorkoutDrag(event, dragItem)} onDragEnd={endWorkoutDrag} /><span className="plan-workout-step-index">{String(index + 1).padStart(2, "0")}</span><button className="plan-workout-step-toggle" type="button" aria-expanded={isActive} onClick={() => setActiveWorkoutStep(isActive ? null : index)}><small>Step {index + 1}</small><strong>{displayStepName(step)}</strong><em>{stepSummary(step, hrProfile)}</em></button><div className="plan-workout-step-header-actions">{video && <button type="button" aria-label={`${isVideoOpen ? "Hide" : "Show"} ${displayStepName(step)} technique video`} title={`${isVideoOpen ? "Hide" : "Show"} technique video`} aria-pressed={isVideoOpen} onClick={() => setActiveExerciseVideoStep(isVideoOpen ? null : index)}><WorkoutIcon name="video" size={15} /></button>}<button type="button" aria-label="Copy step" title="Copy step" onClick={() => copyStep(index)}><WorkoutIcon name="copy" size={15} /></button><button type="button" aria-label="Delete step" title="Delete step" disabled={workoutDraft.steps.length === 1} onClick={() => setWorkoutDraft({ ...workoutDraft, steps: workoutDraft.steps.filter((_, position) => position !== index) })}><WorkoutIcon name="trash" size={15} /></button></div></header>
+      <header className="plan-workout-step-title"><WorkoutDragHandle onDragStart={(event) => beginWorkoutDrag(event, dragItem)} onDragEnd={endWorkoutDrag} /><span className="plan-workout-step-index">{String(index + 1).padStart(2, "0")}</span><button className="plan-workout-step-toggle" type="button" aria-expanded={isActive} onClick={() => setActiveWorkoutStep(isActive ? null : index)}><small>Step {index + 1}</small><strong>{displayStepName(step)}</strong><em>{stepSummary(step, sport, hrProfile)}</em></button><div className="plan-workout-step-header-actions">{video && <button type="button" aria-label={`${isVideoOpen ? "Hide" : "Show"} ${displayStepName(step)} technique video`} title={`${isVideoOpen ? "Hide" : "Show"} technique video`} aria-pressed={isVideoOpen} onClick={() => setActiveExerciseVideoStep(isVideoOpen ? null : index)}><WorkoutIcon name="video" size={15} /></button>}<button type="button" aria-label="Copy step" title="Copy step" onClick={() => copyStep(index)}><WorkoutIcon name="copy" size={15} /></button><button type="button" aria-label="Delete step" title="Delete step" disabled={workoutDraft.steps.length === 1} onClick={() => setWorkoutDraft({ ...workoutDraft, steps: workoutDraft.steps.filter((_, position) => position !== index) })}><WorkoutIcon name="trash" size={15} /></button></div></header>
       {video && isVideoOpen && <aside className="plan-workout-exercise-video" aria-label={`${displayStepName(step)} technique preview`}><video src={video} controls loop muted playsInline preload="metadata" /></aside>}
        {isActive && <div className="plan-workout-step-fields">
          {isStrengthMovement && <label><span>Movement</span><ExerciseCombobox value={step.name} options={exerciseOptions} loading={exerciseOptionsLoading} onChange={(selectedName, option) => updateStep(index, { name: resolveExerciseName(selectedName, selectedName), exercise_code: selectedName, exercise_id: option?.id ?? null })} /></label>}
          {hasCustomStepTitle && <label><span>Step title</span><input value={step.name} maxLength={80} placeholder={friendlyStepName(step.kind)} onChange={(event) => updateStep(index, { name: event.target.value })} /></label>}
          <label><span>Type</span><SingleSelect ariaLabel="Step type" value={step.kind} onChange={(value) => { const kind = value as WorkoutStepForm["kind"]; updateStep(index, { kind, target: targetsFor(workoutDraft.sport, kind, step.exercise_code ?? step.name)[0] }); }} options={[{ value: "warmup", label: "Warm-up" }, { value: "training", label: "Training" }, { value: "rest", label: "Rest" }, { value: "cooldown", label: "Cool-down" }]} /></label>
-         <label><span>Finish target</span><SingleSelect ariaLabel="Finish target" value={step.target} onChange={(value) => { const nextTarget = value as WorkoutTarget; const nextValue = nextTarget === "distance" ? (step.target === "distance" ? step.value : 1000) : nextTarget === "time" ? (step.target === "time" ? step.value : 600) : step.value; updateStep(index, { target: nextTarget, value: nextValue }); }} options={targets.map((target) => ({ value: target, label: targetLabel(target) }))} /></label>
-         {step.target !== "open" && <label><span>{targetValueLabel(step.target)}</span>{step.target === "time" ? <DurationInput key={step.value} seconds={step.value} onChange={(value) => updateStep(index, { value })} /> : step.target === "distance" ? <NumberStepper ariaLabel={targetValueLabel(step.target)} min={0.001} step={0.1} value={Number((step.value / 1000).toFixed(3))} onChange={(value) => updateStep(index, { value: Math.round((Number(value) || 0) * 1000) })} /> : <NumberStepper ariaLabel={targetValueLabel(step.target)} min={0} value={step.value} onChange={(value) => updateStep(index, { value: Number(value) || 0 })} />}</label>}
+         <label>
+           <span>Finish target</span>
+           <SingleSelect
+             ariaLabel="Finish target"
+             value={step.target}
+             onChange={(value) => {
+               const target = value as WorkoutTarget;
+               let nextValue = step.value;
+               if (target !== step.target) {
+                 if (target === "distance") nextValue = isSwim ? 100 : 1000;
+                 if (target === "time") nextValue = 600;
+               }
+               updateStep(index, { target, value: nextValue });
+             }}
+             options={targets.map((target) => ({ value: target, label: targetLabel(target, sport) }))}
+           />
+         </label>
+         {step.target !== "open" && (
+           <label>
+             <span>{valueLabel}</span>
+             {step.target === "time" ? (
+               <DurationInput key={step.value} seconds={step.value} onChange={(value) => updateStep(index, { value })} />
+             ) : step.target === "distance" && !isSwim ? (
+               <NumberStepper
+                 ariaLabel={valueLabel}
+                 min={0.001}
+                 step={0.1}
+                 value={Number((step.value / 1000).toFixed(3))}
+                 onChange={(value) => updateStep(index, { value: Math.round((Number(value) || 0) * 1000) })}
+               />
+             ) : (
+               <NumberStepper
+                 ariaLabel={valueLabel}
+                 min={step.target === "distance" ? 1 : 0}
+                 step={step.target === "distance" ? "any" : 1}
+                 buttonStep={step.target === "distance" ? 10 : undefined}
+                 value={step.value}
+                 onChange={(value) => updateStep(index, { value: Number(value) || 0 })}
+               />
+             )}
+           </label>
+         )}
          {isStrengthMovement && <label><span>Sets</span><NumberStepper ariaLabel="Sets" min={1} max={99} value={step.sets} onChange={(value) => updateStep(index, { sets: Math.max(1, Number(value) || 1) })} /></label>}{supportsSetRest && <label className="plan-workout-rest-between-sets"><span>Rest between sets (sec)</span><NumberStepper ariaLabel="Rest between sets in seconds" min={0} max={3600} value={step.rest_seconds} onChange={(value) => updateStep(index, { rest_seconds: Math.max(0, Number(value) || 0) })} /></label>}
          <label><span>Intensity</span><SingleSelect ariaLabel="Intensity" value={step.intensity} onChange={(value) => { const intensity = value as WorkoutIntensity; updateStep(index, { intensity, intensity_basis: "max_hr", intensity_zone: null, ...initialIntensityValues(intensity) }); }} options={INTENSITY_OPTIONS.filter((option) => intensitiesFor(workoutDraft.sport, step.kind).includes(option.value))} /></label>
         {step.intensity === "heart_rate_percent" ? <label><span>Heart-rate basis</span><SingleSelect ariaLabel="Heart-rate basis" value={step.intensity_basis} onChange={(value) => updateStep(index, { intensity_basis: value as WorkoutIntensityBasis, intensity_zone: null, ...initialIntensityValues(step.intensity) })} options={[{ value: "max_hr", label: "% Max Heart Rate" }, { value: "reserve", label: "% Heart Rate Reserve" }, { value: "lthr", label: "% Threshold HR" }]} /></label> : null}
@@ -1517,7 +1562,7 @@ export default function TrainingPlanPage() {
                     </section>
                   </div>
                 ))}
-                {workoutEditorMode === "structured" && workoutDraft && !isLoadingWorkoutEditor && !workoutLoadError && <footer className="plan-workout-editor-footer"><p><span className="plan-workout-builder-totals"><span>{workoutDraft.steps.length} {workoutDraft.steps.length === 1 ? "step" : "steps"}{structuredRepeatGroups ? `, ${structuredRepeatGroups} ${structuredRepeatGroups === 1 ? "repeat" : "repeats"}` : ""}</span>{structuredTotals.seconds > 0 && <span>≈{formatDuration(structuredTotals.seconds)}</span>}{structuredTotals.distance > 0 && <span>{formatKilometers(structuredTotals.distance)}</span>}<span>{SPORT_OPTIONS.find((option) => option.value === workoutDraft.sport)?.label}</span></span></p><button className="btn btn-primary" type="button" onClick={() => void saveWorkout()} disabled={isSavingWorkout}><WorkoutIcon name="calendar" />{isSavingWorkout ? "Saving…" : editingUid ? "Confirm edit" : "Schedule workout"}</button></footer>}
+                {workoutEditorMode === "structured" && workoutDraft && !isLoadingWorkoutEditor && !workoutLoadError && <footer className="plan-workout-editor-footer"><p><span className="plan-workout-builder-totals"><span>{workoutDraft.steps.length} {workoutDraft.steps.length === 1 ? "step" : "steps"}{structuredRepeatGroups ? `, ${structuredRepeatGroups} ${structuredRepeatGroups === 1 ? "repeat" : "repeats"}` : ""}</span>{structuredTotals.seconds > 0 && <span>≈{formatDuration(structuredTotals.seconds)}</span>}{structuredTotals.distance > 0 && <span>{formatWorkoutDistance(structuredTotals.distance, workoutDraft.sport)}</span>}<span>{SPORT_OPTIONS.find((option) => option.value === workoutDraft.sport)?.label}</span></span></p><button className="btn btn-primary" type="button" onClick={() => void saveWorkout()} disabled={isSavingWorkout}><WorkoutIcon name="calendar" />{isSavingWorkout ? "Saving…" : editingUid ? "Confirm edit" : "Schedule workout"}</button></footer>}
               </section>
             </div>
           )}
