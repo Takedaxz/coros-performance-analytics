@@ -2361,10 +2361,10 @@ export default function ActivityDetailPage() {
           {!isStrength && !isTriathlon && activity.laps.length > 0 && (
             <div className="card breakdown-card" style={{ marginBottom: "var(--space-6)" }} id="laps-table">
               <BreakdownHeader
-                title={isHyrox ? "Station Breakdown" : "Split Breakdown"}
+                title={isHyrox ? "Workout Breakdown" : "Split Breakdown"}
                 description={
                   isHyrox
-                    ? "Run and station performance across the full workout"
+                    ? "Warm-up, runs, stations, rests, and cool-down"
                     : hasStructuredLapPhases
                       ? "Workout phases with lap-level execution"
                       : isSwim
@@ -2372,7 +2372,7 @@ export default function ActivityDetailPage() {
                         : "Lap pacing and output consistency"
                 }
                 count={lapGroups.length}
-                itemLabel={isHyrox ? "station" : hasStructuredLapPhases ? "phase" : "lap"}
+                itemLabel={isHyrox ? "segment" : hasStructuredLapPhases ? "phase" : "lap"}
               />
               <div className="table-responsive breakdown-table-wrap">
                 <table className="data-table breakdown-table">

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from src.api.routes.activity_routes import _interval_hr_recovery
+from src.api.routes.activity_routes import _hybrid_chart_records, _interval_hr_recovery
 from src.db.models import Activity, ActivityLap, ActivityRecord, SportType
 from src.sync.sync_manager import _detail_activity_laps, _detail_activity_records
 
@@ -98,6 +98,38 @@ def test_hyrox_detail_laps_remove_helpers_and_preserve_loads() -> None:
     assert records[0].stride_length_cm == 100
     assert records[0].stride_ratio_pct == 8.6
     assert records[0].stride_height_cm == 8.1
+
+
+def test_hybrid_chart_prefers_coros_timeline_over_repeated_fit_imports() -> None:
+    start = datetime(2026, 12, 17, 7, 51, 24)
+    activity = Activity(start_time=start)
+    detail = [
+        ActivityRecord(timestamp=start + timedelta(seconds=elapsed), elapsed_s=elapsed)
+        for elapsed in (0.05, 1.05, 3.05)
+    ]
+    fit_start = start - timedelta(hours=7)
+    fit = [
+        ActivityRecord(timestamp=fit_start + timedelta(seconds=elapsed), elapsed_s=elapsed)
+        for elapsed in (0, 1, 2, 3)
+    ]
+
+    assert _hybrid_chart_records(activity, fit + fit + detail[::-1]) == detail
+    assert _hybrid_chart_records(activity, fit + fit) == fit
+
+
+def test_hyrox_labels_warmup_and_cooldown_without_station_codes() -> None:
+    activity = Activity(subsport="1200", start_time=datetime(2026, 12, 17, 7, 51, 24))
+    detail = {"lapList": [{"lapItemList": [
+        {"exerciseType": 1, "mode": 4, "time": 30335, "distance": 0},
+        {"exerciseType": 2, "mode": 14, "time": 13566, "exerciseNameKey": "T1393"},
+        {"exerciseType": 3, "mode": 5, "time": 30842, "distance": 0},
+    ]}]}
+
+    laps = _detail_activity_laps(activity, detail)
+
+    assert [lap.lap_trigger for lap in laps] == [
+        "coros_warmup", "coros_hyrox:T1393:m", "coros_cooldown",
+    ]
 
 
 def test_structured_run_uses_coros_workout_step_labels() -> None:

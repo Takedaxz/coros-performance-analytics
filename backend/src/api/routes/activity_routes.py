@@ -389,9 +389,15 @@ async def ensure_activity_fit_downloaded(db: AsyncSession, activity: Activity) -
         and bool(records_count)
         and activity.parser_version != RUNNING_DYNAMICS_PARSER_VERSION
     )
+    is_hybrid = activity.subsport == "1200"
+    hybrid_fit_loaded = (
+        is_hybrid
+        and activity.source_filename is not None
+        and activity.parser_version == RUNNING_DYNAMICS_PARSER_VERSION
+    )
     has_complete_fit_data = (
         records_count > 0
-        and activity.elevation_gain_m is not None
+        and (activity.elevation_gain_m is not None or hybrid_fit_loaded)
         and not rebuild_multisport
         and not needs_running_dynamics
         and not needs_pause_refresh
@@ -558,7 +564,8 @@ async def ensure_activity_fit_downloaded(db: AsyncSession, activity: Activity) -
             )
             for r in fit_records
         ]
-        db.add_all(db_records)
+        if not is_hybrid or not records_count:
+            db.add_all(db_records)
 
         efficiency = _efficiency_from_records(db_records)
         activity.efficiency_factor_app = efficiency.efficiency_factor
@@ -878,6 +885,30 @@ def _effort_speeds_from_fit(activity: Activity) -> dict[datetime, float]:
     }
 
 
+def _hybrid_chart_records(
+    activity: Activity, records: Sequence[ActivityRecord]
+) -> list[ActivityRecord]:
+    """Prefer the COROS timeline when an older activity also contains FIT samples."""
+    # Hybrid charts expect one sample per second. FIT previously appended whole copies.
+    by_second: dict[int, ActivityRecord] = {}
+    aligned_by_second: dict[int, ActivityRecord] = {}
+    for record in records:
+        elapsed = record.elapsed_s
+        if elapsed is None or elapsed < 0:
+            continue
+        second = int(elapsed)
+        previous = by_second.get(second)
+        if previous is None or record.timestamp > previous.timestamp:
+            by_second[second] = record
+        if record.timestamp == activity.start_time + timedelta(seconds=elapsed):
+            aligned = aligned_by_second.get(second)
+            if aligned is None or record.timestamp > aligned.timestamp:
+                aligned_by_second[second] = record
+
+    timeline = aligned_by_second or by_second
+    return [timeline[second] for second in sorted(timeline)] if timeline else list(records)
+
+
 @router.get("/{activity_id}/records")
 async def get_activity_records(
     activity_id: str,
@@ -898,6 +929,8 @@ async def get_activity_records(
         .order_by(ActivityRecord.timestamp)
     )
     records = result.scalars().all()
+    if activity.subsport == "1200":
+        records = _hybrid_chart_records(activity, records)
 
     effort_speeds = _effort_speeds_from_fit(activity)
 

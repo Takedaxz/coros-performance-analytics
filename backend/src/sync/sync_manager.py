@@ -341,7 +341,8 @@ def _detail_activity_laps(activity: Activity, raw_detail: dict) -> list[Activity
                 3: "coros_cooldown",
                 4: "coros_rest",
             }.get(int(exercise_type))
-            if (is_running or is_ride) and exercise_type is not None
+            if exercise_type is not None
+            and (is_running or is_ride or (is_hyrox and exercise_type in {1, 3}))
             else None
         )
         swim_trigger = (
