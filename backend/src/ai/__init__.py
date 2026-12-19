@@ -7,14 +7,16 @@ the selected model ID.
 
 import asyncio
 import logging
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Callable, Iterator
+from functools import partial
+from typing import TypedDict
 
-from openai import APITimeoutError
+from openai import APIConnectionError, APIStatusError, APITimeoutError
 
 from src.ai import gemini_client, openai_compat_client
 from src.ai.coach_agent import ask_coach_with_tools, ask_coach_with_tools_stream
 from src.ai.coach_tools import ToolCallRecord
+from src.ai.openai_compat_client import ModelDiscoveryError
 from src.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,10 @@ def _user_facing_error(error: Exception) -> str:
     """Map known provider failures to actionable messages without leaking internals."""
     if isinstance(error, APITimeoutError):
         return "The AI provider timed out. Please retry."
+    if isinstance(error, APIConnectionError) or (
+        isinstance(error, APIStatusError) and error.status_code in (502, 503, 504)
+    ):
+        return "The selected AI provider is unavailable. Choose another model or try again."
     message = str(error).lower()
     if "does not support image" in message or "image input is not supported" in message:
         return (
@@ -61,50 +67,76 @@ def _gemini_ready() -> bool:
     return settings.gemini_enabled and bool(settings.gemini_api_key)
 
 
-def list_provider_models() -> list[dict[str, Any]]:
-    """Return provider groups with available models."""
-    providers: list[dict[str, Any]] = []
+class ProviderModel(TypedDict):
+    id: str
+    name: str
 
+
+class ProviderModels(TypedDict):
+    id: str
+    name: str
+    models: list[ProviderModel]
+
+
+MODEL_PROVIDER_PRIORITY = ("gemini", "agentrouter", "openai_compat")
+
+
+def model_catalogs() -> dict[str, tuple[str, Callable[[], list[str]]]]:
+    """Return the enabled providers and their model loaders."""
+    catalogs: dict[str, tuple[str, Callable[[], list[str]]]] = {}
     if _gemini_ready():
-        gem_models = gemini_client.list_models()
-        providers.append(
-            {
-                "id": "gemini",
-                "name": "Google Gemini",
-                "models": [{"id": f"gemini:{m}", "name": m} for m in gem_models],
-            }
-        )
-
+        catalogs["gemini"] = ("Google Gemini", gemini_client.list_models)
     if _openai_compat_ready():
-        raw_models = openai_compat_client.list_models()
-        providers.append(
-            {
-                "id": "openai_compat",
-                "name": "OKMD OpenAI-Compatible",
-                "models": [{"id": f"openai_compat:{m}", "name": m} for m in raw_models],
-            }
-        )
-
+        catalogs["openai_compat"] = ("OKMD OpenAI-Compatible", openai_compat_client.list_models)
     if _agentrouter_ready():
-        raw_models = openai_compat_client.list_models("agentrouter")
+        catalogs["agentrouter"] = (
+            "AgentRouter",
+            partial(openai_compat_client.list_models, "agentrouter"),
+        )
+    return catalogs
+
+
+def default_provider_model(provider: str, names: list[str]) -> str:
+    """Choose a default from the provider's successful discovery result."""
+    if provider == "gemini":
+        return gemini_client.default_model(names)
+    if provider == "openai_compat":
+        configured = get_settings().openai_compat_model
+        if configured in names:
+            return configured
+    return names[0]
+
+
+async def list_provider_models(provider: str | None = None) -> list[ProviderModels]:
+    """Discover enabled providers independently and return the successful catalogs."""
+    catalogs = model_catalogs()
+    if provider is not None:
+        if provider not in catalogs:
+            return []
+        catalogs = {provider: catalogs[provider]}
+
+    results = await asyncio.gather(
+        *(asyncio.to_thread(load) for _, load in catalogs.values()),
+        return_exceptions=True,
+    )
+    providers: list[ProviderModels] = []
+    failures: list[ModelDiscoveryError] = []
+    for (provider_id, (name, _)), result in zip(catalogs.items(), results, strict=True):
+        if isinstance(result, ModelDiscoveryError):
+            failures.append(result)
+            continue
+        if isinstance(result, BaseException):
+            raise result
         providers.append(
             {
-                "id": "agentrouter",
-                "name": "AgentRouter",
-                "models": [{"id": f"agentrouter:{m}", "name": m} for m in raw_models],
+                "id": provider_id,
+                "name": name,
+                "models": [{"id": f"{provider_id}:{model}", "name": model} for model in result],
             }
         )
-
+    if not providers and failures:
+        raise failures[0]
     return providers
-
-
-def list_models() -> list[str]:
-    """Flat list of model IDs for backwards compatibility."""
-    flat: list[str] = []
-    for provider in list_provider_models():
-        for m in provider["models"]:
-            flat.append(m["id"])
-    return flat
 
 
 _MODEL_ALIASES: dict[str, str] = {
@@ -123,15 +155,19 @@ _MODEL_ALIASES: dict[str, str] = {
 
 def resolve_model(model_name: str | None) -> tuple[str, str]:
     """Resolve a raw model_name string into (provider_id, clean_model_name)."""
-    settings = get_settings()
     if not model_name:
-        if _agentrouter_ready():
-            return "agentrouter", openai_compat_client.select_model("agentrouter")
-        if _openai_compat_ready():
-            return "openai_compat", settings.openai_compat_model
-        if _gemini_ready():
-            return "gemini", gemini_client.select_model()
-        return "agentrouter", openai_compat_client.select_model("agentrouter")
+        catalogs = model_catalogs()
+        last_error: ModelDiscoveryError | None = None
+        for provider in MODEL_PROVIDER_PRIORITY:
+            if provider in catalogs:
+                try:
+                    names = catalogs[provider][1]()
+                    return provider, default_provider_model(provider, names)
+                except ModelDiscoveryError as error:
+                    last_error = error
+        if last_error:
+            raise last_error
+        raise ModelDiscoveryError("No AI provider is configured.")
 
     if model_name.startswith("openai_compat:"):
         raw_name = model_name.split("openai_compat:", 1)[1]
@@ -153,28 +189,26 @@ def resolve_model(model_name: str | None) -> tuple[str, str]:
     if model_name.startswith("gemini-"):
         return "gemini", gemini_client.select_model(model_name)
 
-    # Legacy / non-prefixed model names: check where the model belongs
-    if _openai_compat_ready():
-        compat_models = openai_compat_client.list_models()
-        if model_name in compat_models:
-            return "openai_compat", model_name
+    # Legacy names without a provider prefix are matched against available catalogs.
+    catalogs = model_catalogs()
+    last_error = None
+    for provider in ("openai_compat", "agentrouter", "gemini"):
+        if provider in catalogs:
+            try:
+                if model_name in catalogs[provider][1]():
+                    return provider, model_name
+            except ModelDiscoveryError as error:
+                last_error = error
 
-    if _agentrouter_ready():
-        agentrouter_models = openai_compat_client.list_models("agentrouter")
-        if model_name in agentrouter_models:
-            return "agentrouter", model_name
-
-    if _gemini_ready():
-        gemini_models = gemini_client.list_models()
-        if model_name in gemini_models:
-            return "gemini", model_name
-
-    # Fallback to active default provider
-    if _agentrouter_ready():
-        return "agentrouter", openai_compat_client.select_model("agentrouter", model_name)
-    if _openai_compat_ready():
+    if "agentrouter" in catalogs:
+        if last_error:
+            raise last_error
+        raise ValueError("Model is not available from AgentRouter.")
+    if "openai_compat" in catalogs:
         return "openai_compat", model_name
-    return "gemini", gemini_client.select_model(model_name)
+    if last_error:
+        raise last_error
+    raise ValueError("Model is not available from the AI provider.")
 
 
 def ask_coach(
@@ -324,7 +358,6 @@ __all__ = [
     "generate_briefing",
     "generate_postmortem",
     "generate_postmortem_stream",
-    "list_models",
     "list_provider_models",
     "resolve_model",
 ]

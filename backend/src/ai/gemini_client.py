@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from functools import lru_cache
 from typing import ParamSpec, TypeVar
 
+import httpx
 from google import genai
 from google.genai import types
 
@@ -145,15 +146,19 @@ def _discover_models(_cache_bucket: int) -> tuple[str, ...]:
                 sorted(
                     {
                         model.name.removeprefix("models/")
-                        for model in client.models.list()
+                        for model in client.models.list(
+                            config=types.ListModelsConfig(
+                                http_options=types.HttpOptions(timeout=8_000),
+                            )
+                        )
                         if model.name
                         and model.name.startswith("models/gemini-")
                         and "generateContent" in (model.supported_actions or [])
                     }
                 )
             )
-    except Exception as exc:
-        logger.exception("Gemini model discovery failed")
+    except (genai.errors.APIError, httpx.TransportError, OSError) as exc:
+        logger.warning("Gemini model discovery failed", extra={"error_type": type(exc).__name__})
         raise ModelDiscoveryError("Unable to load Gemini models.") from exc
     if not models:
         raise ModelDiscoveryError("Gemini returned no available content-generation models.")
@@ -172,6 +177,11 @@ def select_model(model: str | None = None) -> str:
         raise ValueError("Model is not available from Gemini.")
     if model:
         return model
+    return default_model(models)
+
+
+def default_model(models: list[str]) -> str:
+    """Prefer a discovered model with a stable release name."""
     return next((name for name in models if "preview" not in name), models[0])
 
 

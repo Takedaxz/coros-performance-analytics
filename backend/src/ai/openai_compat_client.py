@@ -14,7 +14,7 @@ from functools import lru_cache
 from time import monotonic
 from typing import TYPE_CHECKING, cast
 
-from openai import OpenAI
+from openai import APIError, OpenAI
 
 if TYPE_CHECKING:
     from openai.types.responses import ResponseInputParam
@@ -76,33 +76,30 @@ def _get_client(provider: str = "openai_compat") -> OpenAI | None:
     )
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _discover_models(_cache_bucket: int, provider: str = "openai_compat") -> tuple[str, ...]:
-    config = provider_config(provider)
-    client = _get_client() if provider == "openai_compat" else _get_client(provider)
-    if not client:
-        if provider == "agentrouter":
-            raise ModelDiscoveryError("AgentRouter is not configured.")
-        return (config.model,)
+    provider_name = "AgentRouter" if provider == "agentrouter" else "OKMD"
+    client = _get_client(provider)
+    if client is None:
+        raise ModelDiscoveryError(f"{provider_name} is not configured.")
     try:
-        models = tuple(sorted(model.id for model in client.models.list().data))
-    except Exception as exc:
-        logger.exception("OpenAI-compatible model discovery failed")
-        if provider == "agentrouter":
-            raise ModelDiscoveryError("Unable to load AgentRouter models.") from exc
-        return (config.model,)
-    if provider == "agentrouter":
-        if not models:
-            raise ModelDiscoveryError("AgentRouter returned no available models.")
-        return models
-    return models or (config.model,)
+        with client:
+            response = client.with_options(timeout=8.0, max_retries=0).models.list()
+            models = tuple(sorted(model.id for model in response.data))
+    except (APIError, OSError) as exc:
+        logger.warning(
+            "OpenAI-compatible model discovery failed",
+            extra={"provider": provider, "error_type": type(exc).__name__},
+        )
+        raise ModelDiscoveryError(f"Unable to load {provider_name} models.") from exc
+    if not models:
+        raise ModelDiscoveryError(f"{provider_name} returned no available models.")
+    return models
 
 
 def list_models(provider: str = "openai_compat") -> list[str]:
     """Return discovered model IDs with a five-minute in-process cache."""
     cache_bucket = int(monotonic() // _MODEL_CACHE_SECONDS)
-    if provider == "openai_compat":
-        return list(_discover_models(cache_bucket))
     return list(_discover_models(cache_bucket, provider))
 
 

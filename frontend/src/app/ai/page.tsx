@@ -1101,6 +1101,10 @@ type ProviderGroup = {
   models: { id: string; name: string }[];
 };
 
+const MODEL_PROVIDERS = ["gemini", "agentrouter", "openai_compat"] as const;
+
+type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+
 type ModelsResponse = {
   models: string[];
   providers?: ProviderGroup[];
@@ -1160,12 +1164,14 @@ function GeminiModelSelector({
   disabled,
   providers,
   availableModels,
+  modelsLoading,
 }: {
   selectedModel: string;
   onModelChange: (model: string) => void;
   disabled: boolean;
   providers: ProviderGroup[];
   availableModels: string[];
+  modelsLoading: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [direction, setDirection] = useState<"up" | "down">("up");
@@ -1221,7 +1227,9 @@ function GeminiModelSelector({
   }
 
   const selectedItem = items.find((item) => item.id === selectedModel);
-  const pillLabel = selectedItem ? selectedItem.name : formatModelShortPillName(selectedModel);
+  const pillLabel = selectedModel
+    ? selectedItem?.name ?? formatModelShortPillName(selectedModel)
+    : modelsLoading ? "Loading models…" : "Models unavailable";
 
   // Build grouped structure for rendering
   const groups: { label: string | null; items: ModelItem[] }[] = [];
@@ -1509,9 +1517,12 @@ export default function AiPage() {
   const [newProjectName, setNewProjectName] = useState("");
   const [projectCreateError, setProjectCreateError] = useState("");
   const [projectCreateSaving, setProjectCreateSaving] = useState(false);
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [providers, setProviders] = useState<ProviderGroup[]>([]);
-  const [defaultModel, setDefaultModel] = useState("");
+  const [modelCatalogs, setModelCatalogs] = useState<Partial<Record<ModelProvider, ModelsResponse>>>({});
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const catalogs = MODEL_PROVIDERS.flatMap((provider) => modelCatalogs[provider] ?? []);
+  const availableModels = catalogs.flatMap((catalog) => catalog.models);
+  const providers = catalogs.flatMap((catalog) => catalog.providers ?? []);
+  const defaultModel = catalogs.find((catalog) => catalog.default_model)?.default_model ?? "";
   const [selectedModel, setSelectedModel] = useState("");
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   const [pendingCsv, setPendingCsv] = useState<{ name: string; content: string } | null>(null);
@@ -1970,18 +1981,21 @@ export default function AiPage() {
   useEffect(() => { fetchProjects(); }, [fetchProjects]);
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/ai/models`)
-      .then((res) => res.ok ? res.json() : Promise.reject())
-      .then((data: ModelsResponse) => {
-        setAvailableModels(data.models);
-        setProviders(data.providers ?? []);
-        setDefaultModel(data.default_model);
-        setSelectedModel((current) => current || data.default_model);
-      })
-      .catch(() => {
-        setAvailableModels([]);
-        setProviders([]);
+    const controller = new AbortController();
+    const requests = MODEL_PROVIDERS.map(async (provider) => {
+      const response = await fetch(`${API_BASE}/api/ai/models?provider=${provider}`, {
+        signal: controller.signal,
       });
+      if (!response.ok) return;
+      const catalog: ModelsResponse = await response.json();
+      if (!controller.signal.aborted) {
+        setModelCatalogs((current) => ({ ...current, [provider]: catalog }));
+      }
+    });
+    void Promise.allSettled(requests).then(() => {
+      if (!controller.signal.aborted) setModelsLoading(false);
+    });
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -2069,12 +2083,14 @@ export default function AiPage() {
 
 
   async function createRealSession(projectIdOverride?: string | null): Promise<Session | null> {
+    const model = selectedModel || defaultModel;
+    if (!model) return null;
     const targetProjectId = projectIdOverride !== undefined ? projectIdOverride : draftProjectId;
     const res = await fetch(`${API_BASE}/api/ai/sessions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model_name: selectedModel || defaultModel || null,
+        model_name: model,
         project_id: targetProjectId || null,
       }),
     });
@@ -2099,7 +2115,7 @@ export default function AiPage() {
     setInput("");
     setComposerNeedsBottomSpace(false);
     setSelectedResponseExcerpt(null);
-    setSelectedModel(defaultModel);
+    setSelectedModel("");
     router.push("/ai");
   };
 
@@ -2113,7 +2129,7 @@ export default function AiPage() {
     setComposerNeedsBottomSpace(false);
     setSelectedResponseExcerpt(null);
     setDraftProjectId(null);
-    setSelectedModel(defaultModel);
+    setSelectedModel("");
     try {
       localStorage.setItem("coros_latest_ai_path", "/ai");
     } catch {}
@@ -2126,7 +2142,7 @@ export default function AiPage() {
       await fetch(`${API_BASE}/api/ai/sessions/${id}`, { method: "DELETE" });
       if (routeSessionId === id) {
         setMessages([]);
-        setSelectedModel(defaultModel);
+        setSelectedModel("");
         try {
           localStorage.setItem("coros_latest_ai_path", "/ai");
         } catch {}
@@ -2405,7 +2421,10 @@ export default function AiPage() {
       });
 
       if (!res.ok) {
-        const errorMsgs: Message[] = [...initialStreamMsgs.slice(0, -1), { id: assistantMessageId, role: "ai", content: "Error communicating with AI backend.", createdAt: new Date().toISOString() }];
+        const content = res.status === 503
+          ? "The selected AI provider is unavailable. Choose another model or try again."
+          : "Error communicating with AI backend.";
+        const errorMsgs: Message[] = [...initialStreamMsgs.slice(0, -1), { id: assistantMessageId, role: "ai", content, createdAt: new Date().toISOString() }];
         inFlightStreamsRef.current.set(sid, errorMsgs);
         if (routeSessionIdRef.current === sid) setMessages(errorMsgs);
         return;
@@ -2791,11 +2810,12 @@ export default function AiPage() {
             />
             <div className="cmd-bar-actions">
               <GeminiModelSelector
-                selectedModel={selectedModel}
+                selectedModel={selectedModel || defaultModel}
                 onModelChange={handleModelChange}
                 disabled={isLoading || availableModels.length === 0}
                 providers={providers}
                 availableModels={availableModels}
+                modelsLoading={modelsLoading}
               />
               <button
                 id={sessionId ? "new-session-send-btn" : "empty-state-send-btn"}
@@ -2810,7 +2830,7 @@ export default function AiPage() {
                     await handleSend(msg, sessionId);
                   }
                 }}
-                disabled={isLoading || (!input.trim() && !selectedResponseExcerpt && pendingImages.length === 0 && !pendingCsv)}
+                disabled={isLoading || (!sessionId && !selectedModel && !defaultModel) || (!input.trim() && !selectedResponseExcerpt && pendingImages.length === 0 && !pendingCsv)}
                 aria-label="Send message"
               >
                 <SendIcon />
@@ -3723,11 +3743,12 @@ export default function AiPage() {
                         />
                         <div className="cmd-bar-actions">
                           <GeminiModelSelector
-                            selectedModel={selectedModel}
+                            selectedModel={selectedModel || defaultModel}
                             onModelChange={handleModelChange}
                             disabled={isLoading || availableModels.length === 0}
                             providers={providers}
                             availableModels={availableModels}
+                            modelsLoading={modelsLoading}
                           />
                           <button
                             id="chat-send-btn"

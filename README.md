@@ -270,7 +270,7 @@ All settings are in `.env` (copy from `.env.example`).
 | `AGENTROUTER_REASONING_EFFORT` | Optional | — | Reasoning effort for AgentRouter reasoning models (`low`, `medium`, or `high`) |
 | `APP_SECRET_KEY` | Production | `change-me-in-production` | Secret key |
 
-AgentRouter models come from `/v1/models`, with the first model in sorted order used by default. The list is cached for up to five minutes. If discovery fails or returns no models, the app reports an error instead of using a fixed model.
+The web model picker loads each enabled provider independently. New chats prefer Gemini when available, then AgentRouter and OKMD. Successful model lists are cached for up to five minutes. AgentRouter models come from `/v1/models`, with the first model in sorted order used for its provider default.
 
 AgentRouter GPT models use `/v1/responses` for coaching, briefings, and activity analysis. Other OpenAI-compatible models retain `/v1/chat/completions`.
 
@@ -290,7 +290,7 @@ Gemini models come from Google's Models API and include Gemini models supporting
 | `GET` | `/api/activities/?sport=&limit=&offset=` | Activity list with filter/pagination |
 | `GET` | `/api/activities/{id}` | Single activity detail |
 | `GET` | `/api/activities/{id}/records` | Per-second time-series (HR, speed, power, elevation) |
-| `GET` | `/api/ai/models` | Available AI models (grouped by provider & flat IDs) |
+| `GET` | `/api/ai/models` | Available AI models (grouped by provider and flat IDs, with optional `?provider=gemini` filter) |
 | `GET` | `/api/ai/sessions` | List chat sessions |
 | `POST` | `/api/ai/sessions` | Create new chat session |
 | `PUT` | `/api/ai/sessions/{id}` | Update chat session (title, pinned status, model) |

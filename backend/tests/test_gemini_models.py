@@ -1,5 +1,4 @@
 from collections.abc import Iterator
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -103,11 +102,6 @@ async def test_models_route_returns_discovered_gemini_default(
     monkeypatch.setattr(ai, "_agentrouter_ready", lambda: False)
     monkeypatch.setattr(ai, "_openai_compat_ready", lambda: False)
     monkeypatch.setattr(ai, "_gemini_ready", lambda: True)
-    monkeypatch.setattr(
-        ai_routes,
-        "get_settings",
-        lambda: SimpleNamespace(agentrouter_api_key="", gemini_api_key="configured"),
-    )
 
     response = await ai_routes.get_models()
 
@@ -120,7 +114,7 @@ async def test_stale_gemini_session_is_rejected_before_saving_messages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ai_routes, "_ai_enabled", lambda: True)
-    monkeypatch.setattr(ai_routes, "list_models", lambda: ["gemini:gemini-new"])
+    monkeypatch.setattr(ai, "_gemini_ready", lambda: True)
     monkeypatch.setattr(gemini_client, "list_models", lambda: ["gemini-new"])
     db = AsyncMock()
     db.execute.return_value.scalar_one_or_none = Mock(

@@ -1,8 +1,9 @@
 import asyncio
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
 
 from src import ai
 from src.ai import gemini_client, list_provider_models, openai_compat_client, resolve_model
@@ -10,25 +11,18 @@ from src.api.routes import ai_routes
 
 
 def test_model_discovery_is_sorted_and_cached(monkeypatch) -> None:
-    class Model:
-        def __init__(self, model_id: str) -> None:
-            self.id = model_id
-
-    class Models:
-        calls = 0
-
-        def list(self):
-            self.calls += 1
-            return type("Response", (), {"data": [Model("z-model"), Model("a-model")]})()
-
-    models = Models()
-    client = type("Client", (), {"models": models})()
-    monkeypatch.setattr(openai_compat_client, "_get_client", lambda: client)
+    client = MagicMock()
+    client.with_options.return_value = client
+    client.models.list.return_value.data = [Mock(id="z-model"), Mock(id="a-model")]
+    monkeypatch.setattr(openai_compat_client, "_get_client", lambda _provider: client)
     openai_compat_client._discover_models.cache_clear()
-
-    assert openai_compat_client._discover_models(1) == ("a-model", "z-model")
-    assert openai_compat_client._discover_models(1) == ("a-model", "z-model")
-    assert models.calls == 1
+    try:
+        assert openai_compat_client.list_models() == ["a-model", "z-model"]
+        assert openai_compat_client.list_models() == ["a-model", "z-model"]
+        client.models.list.assert_called_once()
+        client.with_options.assert_called_once_with(timeout=8.0, max_retries=0)
+    finally:
+        openai_compat_client._discover_models.cache_clear()
 
 
 def test_stream_uses_selected_model(monkeypatch) -> None:
@@ -63,6 +57,7 @@ def test_resolve_model_prefixes(monkeypatch) -> None:
 
 def test_agentrouter_default_comes_from_discovered_models(monkeypatch) -> None:
     monkeypatch.setattr(ai, "_agentrouter_ready", lambda: True)
+    monkeypatch.setattr(ai, "_gemini_ready", lambda: False)
     monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["new-model"])
 
     assert resolve_model(None) == ("agentrouter", "new-model")
@@ -78,7 +73,8 @@ def test_agentrouter_rejects_models_missing_from_list(monkeypatch) -> None:
 
 @pytest.mark.parametrize("failure", [False, True])
 def test_agentrouter_discovery_never_invents_models(monkeypatch, failure: bool) -> None:
-    client = Mock()
+    client = MagicMock()
+    client.with_options.return_value = client
     if failure:
         client.models.list.side_effect = OSError("Provider unavailable")
     else:
@@ -91,7 +87,8 @@ def test_agentrouter_discovery_never_invents_models(monkeypatch, failure: bool) 
 
 
 def test_agentrouter_discovers_new_models_without_configuration(monkeypatch) -> None:
-    client = Mock()
+    client = MagicMock()
+    client.with_options.return_value = client
     client.models.list.return_value.data = [Mock(id="new-model"), Mock(id="another-model")]
     monkeypatch.setattr(openai_compat_client, "_get_client", lambda _provider: client)
     openai_compat_client._discover_models.cache_clear()
@@ -110,7 +107,6 @@ async def test_models_response_default_is_in_discovered_list(monkeypatch) -> Non
     monkeypatch.setattr(ai, "_openai_compat_ready", lambda: False)
     monkeypatch.setattr(ai, "_gemini_ready", lambda: False)
     monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["new-model"])
-    monkeypatch.setattr(ai_routes, "get_settings", lambda: Mock(agentrouter_api_key="configured"))
 
     response = await ai_routes.get_models()
 
@@ -120,7 +116,7 @@ async def test_models_response_default_is_in_discovered_list(monkeypatch) -> Non
 
 @pytest.mark.asyncio
 async def test_model_list_failure_returns_service_unavailable(monkeypatch) -> None:
-    def unavailable() -> list[dict[str, str]]:
+    async def unavailable(_provider: str | None) -> list[ai.ProviderModels]:
         raise openai_compat_client.ModelDiscoveryError("Unable to load AgentRouter models.")
 
     monkeypatch.setattr(ai_routes, "list_provider_models", unavailable)
@@ -132,9 +128,61 @@ async def test_model_list_failure_returns_service_unavailable(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable_provider", ["agentrouter", "gemini", "openai_compat"])
+async def test_models_endpoint_isolates_provider_outages(
+    monkeypatch: pytest.MonkeyPatch, unavailable_provider: str
+) -> None:
+    gemini_model = "gemini:gemini-flash"
+    agentrouter_model = "agentrouter:agent-model"
+    okmd_model = "openai_compat:okmd-model"
+
+    def list_models(provider: str = "openai_compat") -> list[str]:
+        if provider == unavailable_provider:
+            raise openai_compat_client.ModelDiscoveryError(f"{provider} is unavailable.")
+        return ["agent-model" if provider == "agentrouter" else "okmd-model"]
+
+    gemini_list = Mock(return_value=["gemini-flash"])
+    if unavailable_provider == "gemini":
+        gemini_list.side_effect = openai_compat_client.ModelDiscoveryError("Gemini is unavailable.")
+    openai_list = Mock(side_effect=list_models)
+    monkeypatch.setattr(gemini_client, "list_models", gemini_list)
+    monkeypatch.setattr(openai_compat_client, "list_models", openai_list)
+    monkeypatch.setattr(ai, "_gemini_ready", lambda: True)
+    monkeypatch.setattr(ai, "_agentrouter_ready", lambda: True)
+    monkeypatch.setattr(ai, "_openai_compat_ready", lambda: True)
+
+    default = agentrouter_model if unavailable_provider == "gemini" else gemini_model
+    selected_provider = default.split(":")[0]
+    app = FastAPI()
+    app.include_router(ai_routes.router, prefix="/api/ai")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        single = await client.get("/api/ai/models", params={"provider": selected_provider})
+        assert single.status_code == 200
+        assert single.json()["models"] == [default]
+        assert await ai_routes._validated_model(default) == default
+        if selected_provider == "gemini":
+            openai_list.assert_not_called()
+        else:
+            gemini_list.assert_not_called()
+
+        failed = await client.get("/api/ai/models", params={"provider": unavailable_provider})
+        assert failed.status_code == 503
+
+        combined = await client.get("/api/ai/models")
+        assert combined.status_code == 200
+        assert combined.json()["models"] == [
+            model
+            for model in (gemini_model, okmd_model, agentrouter_model)
+            if not model.startswith(f"{unavailable_provider}:")
+        ]
+        assert combined.json()["default_model"] == default
+
+
+@pytest.mark.asyncio
 async def test_stale_session_model_is_rejected_before_saving_messages(monkeypatch) -> None:
     monkeypatch.setattr(ai_routes, "_ai_enabled", lambda: True)
-    monkeypatch.setattr(ai_routes, "list_models", lambda: ["agentrouter:new-model"])
+    monkeypatch.setattr(ai, "_agentrouter_ready", lambda: True)
+    monkeypatch.setattr(openai_compat_client, "list_models", lambda _provider: ["new-model"])
     db = AsyncMock()
     db.execute.return_value.scalar_one_or_none = Mock(
         return_value=Mock(model_name="agentrouter:removed-model")
@@ -161,7 +209,8 @@ def test_agentrouter_uses_coros_client_metadata() -> None:
     }
 
 
-def test_list_provider_models(monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_list_provider_models(monkeypatch) -> None:
     monkeypatch.setattr(
         openai_compat_client,
         "list_models",
@@ -171,13 +220,11 @@ def test_list_provider_models(monkeypatch) -> None:
     )
     monkeypatch.setattr(gemini_client, "list_models", lambda: ["gemini-3.5-flash"])
 
-    # Ensure ready flags are true for testing
-    from src import ai
     monkeypatch.setattr(ai, "_openai_compat_ready", lambda: True)
     monkeypatch.setattr(ai, "_agentrouter_ready", lambda: True)
     monkeypatch.setattr(ai, "_gemini_ready", lambda: True)
 
-    providers = list_provider_models()
+    providers = await list_provider_models()
     assert len(providers) == 3
     assert providers[0]["id"] == "gemini"
     assert providers[0]["models"][0]["id"] == "gemini:gemini-3.5-flash"

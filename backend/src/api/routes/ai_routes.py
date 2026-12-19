@@ -17,19 +17,20 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.ai import (
+    MODEL_PROVIDER_PRIORITY,
     ask_coach,
     ask_coach_stream,
-    gemini_client,
+    default_provider_model,
     generate_briefing,
     generate_postmortem,
     generate_postmortem_stream,
-    list_models,
     list_provider_models,
+    model_catalogs,
     resolve_model,
 )
 from src.ai.coach_tools import ToolCallRecord
 from src.ai.context_builder import build_plan_context, build_training_context
-from src.ai.openai_compat_client import ModelDiscoveryError, select_model
+from src.ai.openai_compat_client import ModelDiscoveryError
 from src.config import get_settings
 from src.db.engine import async_session_factory, get_db_session
 from src.db.models import Activity, ActivityLap, ActivityRecord
@@ -48,29 +49,16 @@ _INTERNAL_TOOL_USAGE_BLOCK = re.compile(r"\n+\[Tool usage\]\n.*\Z", re.DOTALL)
 
 def _ai_enabled() -> bool:
     """Return True if at least one AI backend is fully configured."""
-    st = get_settings()
-    compat_ready = st.openai_compat_enabled and bool(st.openai_compat_api_key)
-    agentrouter_ready = bool(st.agentrouter_api_key)
-    gemini_ready = bool(st.gemini_api_key)
-    return compat_ready or agentrouter_ready or gemini_ready
+    return bool(model_catalogs())
 
 
 def _active_model() -> str:
-    """Return the model identifier for the currently active backend."""
-    st = get_settings()
-    if bool(st.agentrouter_api_key):
-        try:
-            return f"agentrouter:{select_model('agentrouter')}"
-        except ModelDiscoveryError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if bool(st.gemini_api_key):
-        try:
-            return f"gemini:{gemini_client.select_model()}"
-        except ModelDiscoveryError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if bool(st.openai_compat_api_key):
-        return f"openai_compat:{st.openai_compat_model}"
-    raise HTTPException(status_code=503, detail="No AI provider is configured.")
+    """Return a default model from a provider that is available."""
+    try:
+        provider, model = resolve_model(None)
+    except ModelDiscoveryError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return f"{provider}:{model}"
 
 
 def _unique_tool_calls(tool_calls: list[ToolCallRecord]) -> list[ToolCallRecord]:
@@ -280,12 +268,13 @@ async def ask_ai(
         req.question, req.force_web_search, req.is_deep_research, req.force_coaching_knowledge
     )
     question_text = _attach_csv(question_text, req.csv_content, req.csv_filename)
+    model = await asyncio.to_thread(_active_model)
     answer = await asyncio.to_thread(
         ask_coach,
         question_text,
         context,
         history_dicts,
-        model=None,
+        model=model,
         images=req.images,
         user_id=get_owner_id(),
         tool_calls=tool_calls,
@@ -297,7 +286,7 @@ async def ask_ai(
         confidence=None,
         evidence=[{"tool": call["name"], "arguments": call["arguments"]} for call in tool_calls]
         or None,
-        model=await asyncio.to_thread(_active_model),
+        model=model,
     )
 
 
@@ -396,7 +385,7 @@ async def weekly_briefing(
     context = context + "\n\n" + plan_context
 
     # 2. Generate briefing
-    briefing = generate_briefing(context)
+    briefing = await asyncio.to_thread(generate_briefing, context)
 
     return {
         "briefing": briefing,
@@ -656,7 +645,7 @@ async def activity_postmortem(
     activity_str = _build_activity_summary_string(activity, lap_lines)
 
     # 3. Generate postmortem
-    analysis = generate_postmortem(activity_str, model=model)
+    analysis = await asyncio.to_thread(generate_postmortem, activity_str, model=model)
 
     return {
         "activity_id": activity_id,
@@ -862,36 +851,52 @@ class MessageItem(BaseModel):
 
 
 async def _validated_model(model_name: str | None) -> str:
-    model: str = model_name if model_name else await asyncio.to_thread(_active_model)
+    if not model_name:
+        return await asyncio.to_thread(_active_model)
+
+    def validate() -> None:
+        catalogs = model_catalogs()
+        prefix, separator, raw_name = model_name.partition(":")
+        if separator and (prefix not in catalogs or not raw_name):
+            raise ValueError("Model is not available from the AI provider.")
+        provider, clean_model = resolve_model(model_name)
+        if provider not in catalogs:
+            raise ValueError("Model is not available from the AI provider.")
+        if provider == "openai_compat":
+            names = catalogs[provider][1]()
+            if raw_name not in names and clean_model not in names:
+                raise ValueError("Model is not available from the AI provider.")
+
     try:
-        available_models = await asyncio.to_thread(list_models)
+        await asyncio.to_thread(validate)
     except ModelDiscoveryError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    if model in available_models:
-        return model
-    if model.startswith("agentrouter:"):
-        raise HTTPException(status_code=400, detail="Model is not available from AgentRouter.")
-    try:
-        _, clean_model = await asyncio.to_thread(resolve_model, model)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if any(m.endswith(f":{clean_model}") or m == clean_model for m in available_models):
-        return model
-    raise HTTPException(status_code=400, detail="Model is not available from the AI provider.")
+    return model_name
 
 
 @router.get("/models", response_model=ModelsResponse)
-async def get_models() -> ModelsResponse:
-    """Return models available from the active AI provider."""
+async def get_models(provider: str | None = None) -> ModelsResponse:
+    """Return the available model catalogs, optionally for a single provider."""
     try:
-        provider_groups = await asyncio.to_thread(list_provider_models)
+        groups = await list_provider_models(provider)
     except ModelDiscoveryError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    flat_models = [model["id"] for group in provider_groups for model in group["models"]]
+    groups_by_id = {group["id"]: group for group in groups}
+    default_provider = next(
+        (name for name in MODEL_PROVIDER_PRIORITY if name in groups_by_id), None
+    )
+    default_model = ""
+    if default_provider:
+        names = [model["name"] for model in groups_by_id[default_provider]["models"]]
+        default_model = f"{default_provider}:{default_provider_model(default_provider, names)}"
+    elif provider is None:
+        raise HTTPException(status_code=503, detail="No AI provider is configured.")
     return ModelsResponse(
-        models=flat_models,
-        providers=[ProviderGroup(**g) for g in provider_groups],
-        default_model=await asyncio.to_thread(_active_model),
+        models=[model["id"] for group in groups for model in group["models"]],
+        providers=[ProviderGroup.model_validate(group) for group in groups],
+        default_model=default_model,
     )
 
 
@@ -1054,7 +1059,7 @@ async def list_sessions(db: AsyncSession = Depends(get_db_session)) -> list[Sess
             title=_capitalize_title(s.title),
             is_pinned=s.is_pinned,
             project_id=s.project_id,
-            model_name=s.model_name if s.model_name else await asyncio.to_thread(_active_model),
+            model_name=s.model_name or "",
             created_at=s.created_at.isoformat(),
             updated_at=s.updated_at.isoformat(),
             last_message_at=last_msg.isoformat() if last_msg else None,
@@ -1130,9 +1135,7 @@ async def update_session(
         title=_capitalize_title(session.title),
         is_pinned=session.is_pinned,
         project_id=session.project_id,
-        model_name=(
-            session.model_name if session.model_name else await asyncio.to_thread(_active_model)
-        ),
+        model_name=session.model_name or "",
         created_at=session.created_at.isoformat(),
         updated_at=session.updated_at.isoformat(),
     )
