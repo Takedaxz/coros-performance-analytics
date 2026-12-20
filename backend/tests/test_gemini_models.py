@@ -98,15 +98,17 @@ def test_retry_chain_only_uses_listed_models_and_remains_bounded(
 async def test_models_route_returns_discovered_gemini_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(gemini_client, "list_models", lambda: ["gemini-future-flash"])
+    models = ["gemini-2.5-flash", "gemini-4-helium"]
+    monkeypatch.setattr(gemini_client, "list_models", lambda: models)
     monkeypatch.setattr(ai, "_agentrouter_ready", lambda: False)
     monkeypatch.setattr(ai, "_openai_compat_ready", lambda: False)
     monkeypatch.setattr(ai, "_gemini_ready", lambda: True)
 
     response = await ai_routes.get_models()
 
-    assert response.models == ["gemini:gemini-future-flash"]
-    assert response.default_model in response.models
+    assert response.models == [f"gemini:{model}" for model in models]
+    assert response.default_model == "gemini:gemini-4-helium"
+    assert ai.resolve_model(None) == ("gemini", "gemini-4-helium")
 
 
 @pytest.mark.asyncio

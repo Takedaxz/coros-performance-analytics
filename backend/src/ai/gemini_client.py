@@ -181,7 +181,9 @@ def select_model(model: str | None = None) -> str:
 
 
 def default_model(models: list[str]) -> str:
-    """Prefer a discovered model with a stable release name."""
+    """Prefer Gemini 4 Helium when it is listed by the provider."""
+    if "gemini-4-helium" in models:
+        return "gemini-4-helium"
     return next((name for name in models if "preview" not in name), models[0])
 
 
