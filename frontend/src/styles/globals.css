@@ -9689,7 +9689,6 @@ details[open] > .ai-session-group-summary {
   .ai-link-chat-history {
     flex: 1;
     min-height: 0;
-    overflow-x: hidden;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     width: 100%;
@@ -10057,6 +10056,7 @@ details[open] > .ai-session-group-summary {
 .ai-link-chat-history {
   flex: 1;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -10500,18 +10500,14 @@ details[open] > .ai-session-group-summary {
   border-radius: 8px;
   bottom: calc(100% + 6px);
   color: var(--color-text-primary);
+  display: none;
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: var(--weight-normal);
   left: 0;
-  opacity: 0;
   overflow-wrap: anywhere;
   padding: 10px 12px;
-  pointer-events: none;
   position: absolute;
-  transform: translateY(3px);
-  transition: opacity var(--transition-fast), transform var(--transition-fast);
-  visibility: hidden;
   white-space: pre-wrap;
   width: max-content;
   max-width: min(440px, calc(100vw - 48px));
@@ -10537,10 +10533,7 @@ details[open] > .ai-session-group-summary {
 
 .ai-tool-chip:hover .ai-tool-tooltip,
 .ai-tool-chip.is-pinned .ai-tool-tooltip {
-  opacity: 1;
-  transform: translateY(0);
-  visibility: visible;
-  pointer-events: auto;
+  display: block;
 }
 
 .ai-tool-tooltip-sources {
@@ -10756,6 +10749,10 @@ details[open] > .ai-session-group-summary {
   color: var(--color-text-primary);
   font-size: var(--text-base);
   line-height: 1.72;
+}
+
+.ai-link-thread .markdown-body {
+  overflow-wrap: anywhere;
 }
 
 .markdown-body> :first-child {
