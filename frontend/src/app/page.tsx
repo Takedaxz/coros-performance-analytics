@@ -224,9 +224,11 @@ export default function DashboardPage() {
       : null;
   const usesZeppRecoveryData =
     latestHealth.hrv_source === "zepp" || latestHealth.rhr_source === "zepp";
-  const recoveryScore = usesZeppRecoveryData
-    ? latestHealth.recovery_score_app ?? latestHealth.recovery_vendor ?? null
-    : latestHealth.recovery_vendor ?? latestHealth.recovery_score_app ?? null;
+  const estimatedRecovery = latestHealth.recovery_score_app;
+  const vendorRecovery = latestHealth.recovery_vendor;
+  const showsEstimatedRecovery =
+    estimatedRecovery != null && (usesZeppRecoveryData || vendorRecovery == null);
+  const recoveryScore = showsEstimatedRecovery ? estimatedRecovery : vendorRecovery ?? null;
   const sleepRecovery = data.health.find((health) => health.date === latestSleepDate);
   const sleepRecoveryEstimate = sleepRecovery?.recovery_score_app;
   const sleepScore = latestSleep?.sleep_quality_vendor ??
@@ -234,9 +236,11 @@ export default function DashboardPage() {
   const recoveryMessage =
     recoveryScore === null
       ? "Recovery needs a current HRV or resting heart rate reading and enough history."
-      : recoveryScore >= 70
-        ? "Recovery is high today."
-        : "Recovery is below the high range today.";
+      : showsEstimatedRecovery
+        ? "Your usual recovery estimate is 70 out of 100."
+        : recoveryScore >= 70
+          ? "Recovery is high today."
+          : "Recovery is below the high range today.";
   const strainScore =
     typeof latestHealth.strain_score_app === "number" ? latestHealth.strain_score_app : null;
   const strainStatus =

@@ -1,4 +1,19 @@
-from src.metrics.derived import compute_cardio_fitness_age, compute_daily_strain
+from src.metrics.derived import (
+    compute_cardio_fitness_age,
+    compute_daily_strain,
+    compute_recovery_score,
+)
+
+
+def test_recovery_score_uses_70_as_the_personal_baseline() -> None:
+    assert compute_recovery_score(-0.69, 0.70) == 61.3
+    assert compute_recovery_score(0, 0) == 70.0
+    assert compute_recovery_score(1, 1) == 70.0
+    assert compute_recovery_score(None, 1) == 57.5
+    assert compute_recovery_score(-5, 5) == 7.5
+    assert compute_recovery_score(-6, 6) == 0.0
+    assert compute_recovery_score(5, -5) == 100.0
+    assert compute_recovery_score(None, None) is None
 
 
 def test_daily_strain_is_training_load_dominant_without_double_counting_movement() -> None:

@@ -185,10 +185,17 @@ Use it only as factual evidence.
   names: Run, SkiErg, Sled Push, Sled Pull, Burpee Broad Jumps, RowErg, Farmer's Carry,
   Sandbag Lunges, Wall Balls. The app assigns COROS exercise IDs. Put cues such as "light"
   in the workout description and use the weight field for a prescribed load.
-- Use distance in metres for Run and all stations except Wall Balls, which use reps.
-  Use an open target when no count or distance is prescribed. Ask for clarification if the
-  athlete specifies a target COROS cannot represent for that station. Never convert between
-  distance, reps, and time by guessing.
+- For COROS calendar proposals, use a distance target for prescribed Run intervals and a
+  reps target for prescribed Wall Balls. Preserve requested pace, weight, and rest settings.
+- For other HYROX stations prescribed in metres, use `target: "open"` and `value: 0` by
+  default. Put each station's exact distance in `draft.description` and in the written
+  workout instructions so the athlete can track it manually. COROS on iPhone has shown
+  15 reps for these stations even when COROS stores a distance target. Describe Open as
+  a manual target without promising how the phone will display it.
+- If the athlete explicitly requests a structured distance target for one of those
+  stations, honor it and explain the known phone display issue. Use an open target when
+  no count or distance is prescribed. Ask for clarification if COROS cannot represent
+  the requested target. Never convert between distance, reps, and time by guessing.
 - Check that the description and structured steps agree, especially on skipped stations.
   Correct HYROX validation errors before returning a proposal.
 </hyrox>

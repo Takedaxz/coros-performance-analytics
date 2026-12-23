@@ -14,7 +14,7 @@ OWNER_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def test_recovery_uses_prior_readings_from_the_same_source() -> None:
-    zepp = {DAY: ZeppHealthDay(overnight_hrv_avg_ms=50)}
+    zepp = {DAY: ZeppHealthDay(overnight_hrv_avg_ms=49)}
     coros = {
         DAY - timedelta(days=offset): DailyHealth(overnight_hrv_avg_ms=100)
         for offset in range(1, 8)
@@ -25,7 +25,7 @@ def test_recovery_uses_prior_readings_from_the_same_source() -> None:
     for offset in range(1, 8):
         zepp[DAY - timedelta(days=offset)] = ZeppHealthDay(overnight_hrv_avg_ms=41 + offset)
 
-    assert _daily_recovery_score(DAY, coros, zepp) == 100.0
+    assert _daily_recovery_score(DAY, coros, zepp) == 95.0
 
 
 def test_terra_maps_only_requested_zepp_measurements() -> None:

@@ -204,23 +204,17 @@ def compute_daily_strain(
 
 
 def compute_recovery_score(hrv_zscore: float | None, rhr_zscore: float | None) -> float | None:
-    """Compute a 0-100% recovery score based on HRV and RHR z-scores."""
-    if hrv_zscore is None and rhr_zscore is None:
-        return None
-        
-    scores = []
+    """Score available HRV and resting HR deviations around a personal baseline of 70."""
+    signals = []
     if hrv_zscore is not None:
-        # Higher HRV is better
-        score = 50 + (hrv_zscore * 25)
-        scores.append(score)
-        
+        signals.append(hrv_zscore)
     if rhr_zscore is not None:
-        # Lower RHR is better
-        score = 50 - (rhr_zscore * 25)
-        scores.append(score)
-        
-    avg_score = sum(scores) / len(scores)
-    return round(max(0.0, min(100.0, avg_score)), 1)
+        signals.append(-rhr_zscore)
+    if not signals:
+        return None
+
+    score = 70 + 12.5 * (sum(signals) / len(signals))
+    return round(max(0.0, min(100.0, score)), 1)
 
 
 _HUNT_MEAN_VO2MAX: dict[Literal["female", "male"], tuple[tuple[float, float], ...]] = {
