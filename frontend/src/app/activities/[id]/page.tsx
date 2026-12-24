@@ -1422,6 +1422,10 @@ export default function ActivityDetailPage() {
     laps: [lap],
     summary: lap,
   }));
+  const numberedPauses = (activity.pauses ?? []).map((pause, index) => ({
+    ...pause,
+    number: index + 1,
+  }));
   const swimLapNumbers = Object.fromEntries(
     lapGroups
       .filter(({ summary }) => summary.lap_type !== "rest")
@@ -2244,7 +2248,7 @@ export default function ActivityDetailPage() {
                         : Number.POSITIVE_INFINITY;
                       const manualPauses = recordOriginMs === null
                         ? []
-                        : (activity.pauses ?? []).filter((pause) => {
+                        : numberedPauses.filter((pause) => {
                           const pauseStartMs = recordOriginMs + pause.start_elapsed_s * 1_000;
                           return pauseStartMs >= legStartMs && pauseStartMs < nextLegStartMs;
                         });
@@ -2334,8 +2338,8 @@ export default function ActivityDetailPage() {
                           )}
                           {manualPauses.map((pause) => (
                             <PhaseRow
-                              key={`${leg.sport}-pause-${pause.start_elapsed_s}`}
-                              badge={`P${(activity.pauses ?? []).indexOf(pause) + 1}`}
+                              key={`pause-${pause.number}`}
+                              badge={`P${pause.number}`}
                               title="Manual pause"
                               description={`Timer stopped at ${formatSplitDuration(pause.start_elapsed_s)} elapsed`}
                               duration={formatSplitDuration(pause.elapsed_s)}
@@ -2396,7 +2400,7 @@ export default function ActivityDetailPage() {
                       const lapStart = lap.start_elapsed_s ?? 0;
                       const nextLapStart = activity.laps[groupIndex + 1]?.start_elapsed_s
                         ?? Number.POSITIVE_INFINITY;
-                      const pausesAfterLap = (activity.pauses ?? []).filter((pause) =>
+                      const pausesAfterLap = numberedPauses.filter((pause) =>
                         pause.start_elapsed_s >= lapStart && pause.start_elapsed_s < nextLapStart,
                       );
                       const pauseDistanceM = (pause: ActivityPause): number | undefined => records.find((record) =>
@@ -2437,8 +2441,8 @@ export default function ActivityDetailPage() {
                             />
                             {pausesAfterLap.map((pause) => (
                               <PhaseRow
-                                key={`${lap.lap_index}-pause-${pause.start_elapsed_s}`}
-                                badge={`P${(activity.pauses ?? []).indexOf(pause) + 1}`}
+                                key={`pause-${pause.number}`}
+                                badge={`P${pause.number}`}
                                 title="Manual pause"
                                 description={`Timer stopped at ${formatSplitDuration(pause.start_elapsed_s)} elapsed`}
                                 duration={formatSplitDuration(pause.elapsed_s)}
@@ -2568,8 +2572,8 @@ export default function ActivityDetailPage() {
                                                 : undefined;
 
                                               return [
-                                                <tr className="is-rest" key={`pause-${pause.start_elapsed_s}`}>
-                                                  <td data-label="Pause"><span className="lap-split-index">P{(activity.pauses ?? []).indexOf(pause) + 1}</span> <span className="breakdown-row-label">Manual pause</span></td>
+                                                <tr className="is-rest" key={`pause-${pause.number}`}>
+                                                  <td data-label="Pause"><span className="lap-split-index">P{pause.number}</span> <span className="breakdown-row-label">Manual pause</span></td>
                                                   <td data-label="Distance">{pauseDistance != null ? `${(pauseDistance / 1000).toFixed(2)} km` : "--"}</td>
                                                   <td data-label="Duration">{formatSplitDuration(pause.elapsed_s)}</td>
                                                   <td data-label="Pace">--</td>
@@ -2577,7 +2581,7 @@ export default function ActivityDetailPage() {
                                                   <td data-label="Max HR">--</td>
                                                 </tr>,
                                                 ...(nextPause && resumedDistanceM != null && resumedDurationS > 0 ? [
-                                                  <tr key={`resumed-${pause.start_elapsed_s}`}>
+                                                  <tr key={`resumed-${pause.number}`}>
                                                     <td data-label="Segment"><span className="breakdown-row-label">Resumed</span></td>
                                                     <td data-label="Distance">{(resumedDistanceM / 1000).toFixed(2)} km</td>
                                                     <td data-label="Duration">{formatSplitDuration(resumedDurationS)}</td>
@@ -2608,8 +2612,8 @@ export default function ActivityDetailPage() {
                           )}
                           {!nestsPausesInKilometerBreakdown && pausesAfterLap.map((pause) => (
                             <PhaseRow
-                              key={`${lap.lap_index}-pause-${pause.start_elapsed_s}`}
-                              badge={`P${(activity.pauses ?? []).indexOf(pause) + 1}`}
+                              key={`pause-${pause.number}`}
+                              badge={`P${pause.number}`}
                               title="Manual pause"
                               description={`Timer stopped at ${formatSplitDuration(pause.start_elapsed_s)} elapsed`}
                               duration={formatSplitDuration(pause.elapsed_s)}

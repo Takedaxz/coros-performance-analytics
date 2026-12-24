@@ -640,15 +640,9 @@ async def get_activity(
         )
         records = list(record_result.scalars().all())
     recovery_by_lap = _interval_hr_recovery(laps, records)
-    record_origin = records[0].timestamp if records else None
-    pause_payload = [
-        {
-            "start_elapsed_s": max(0.0, (pause.start_time - record_origin).total_seconds()),
-            "elapsed_s": (pause.end_time - pause.start_time).total_seconds(),
-        }
-        for pause in pauses
-        if record_origin is not None and pause.end_time > pause.start_time
-    ]
+    pause_payload = _activity_pause_payload(
+        activity, pauses, records[0].timestamp if records else None
+    )
 
     lap_payload = []
     single_lap = len(laps) == 1
@@ -853,12 +847,12 @@ async def update_activity_note(
     return {"activity_note": activity.activity_note}
 
 
-def _effort_speeds_from_fit(activity: Activity) -> dict[datetime, float]:
-    """Read COROS's native effort-speed channel from the stored FIT export."""
-    if not activity.source_filename or Path(activity.source_filename).name != activity.source_filename:
-        return {}
+def _stored_activity_fit_files(activity: Activity) -> list[bytes]:
+    filename = activity.source_filename
+    if not filename or Path(filename).name != filename:
+        return []
 
-    path = Path(get_settings().raw_file_store_path) / activity.source_filename
+    path = Path(get_settings().raw_file_store_path) / filename
     try:
         raw_fit = path.read_bytes()
         fit_files = [raw_fit]
@@ -870,8 +864,44 @@ def _effort_speeds_from_fit(activity: Activity) -> dict[datetime, float]:
                     if name.lower().endswith(".fit")
                 ]
     except OSError as exc:
-        logger.warning("activity_effort_pace: unable to read activity=%s error=%s", activity.id, exc)
-        return {}
+        logger.warning("activity_fit_read_failed: activity=%s error=%s", activity.id, exc)
+        return []
+    return fit_files
+
+
+def _activity_pause_payload(
+    activity: Activity, pauses: Sequence[ActivityPause], record_origin: datetime | None
+) -> list[dict[str, float]]:
+    origin = record_origin
+    is_hybrid = activity.subsport == "1200"
+    if is_hybrid and pauses:
+        # Hybrid laps use elapsed time from the workout start, while FIT events are in UTC.
+        fit_origin = min(
+            (
+                session.start_time.replace(tzinfo=None)
+                for fit_file in _stored_activity_fit_files(activity)
+                for session in parse_fit_file(fit_file).sessions
+                if session.start_time is not None
+            ),
+            default=None,
+        )
+        origin = fit_origin if fit_origin is not None else record_origin
+
+    if origin is None:
+        return []
+
+    return [
+        {
+            "start_elapsed_s": _lap_start_elapsed(pause.start_time, origin),
+            "elapsed_s": (pause.end_time - pause.start_time).total_seconds(),
+        }
+        for pause in pauses
+        if pause.end_time > pause.start_time and (not is_hybrid or pause.start_time >= origin)
+    ]
+
+
+def _effort_speeds_from_fit(activity: Activity) -> dict[datetime, float]:
+    """Read COROS's native effort-speed channel from the stored FIT export."""
 
     return {
         (
@@ -879,7 +909,7 @@ def _effort_speeds_from_fit(activity: Activity) -> dict[datetime, float]:
             if record.timestamp.tzinfo
             else record.timestamp
         ): record.effort_speed_mps
-        for fit_file in fit_files
+        for fit_file in _stored_activity_fit_files(activity)
         for record in parse_fit_file(fit_file).records
         if record.effort_speed_mps is not None and record.effort_speed_mps > 0
     }

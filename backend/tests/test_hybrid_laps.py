@@ -1,7 +1,11 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
+import pytest
+
+from src.api.routes import activity_routes
 from src.api.routes.activity_routes import _hybrid_chart_records, _interval_hr_recovery
-from src.db.models import Activity, ActivityLap, ActivityRecord, SportType
+from src.db.models import Activity, ActivityLap, ActivityPause, ActivityRecord, SportType
+from src.parsers.fit_parser import ParsedFitFile, ParsedSession
 from src.sync.sync_manager import _detail_activity_laps, _detail_activity_records
 
 
@@ -115,6 +119,33 @@ def test_hybrid_chart_prefers_coros_timeline_over_repeated_fit_imports() -> None
 
     assert _hybrid_chart_records(activity, fit + fit + detail[::-1]) == detail
     assert _hybrid_chart_records(activity, fit + fit) == fit
+
+
+def test_hybrid_pauses_use_fit_start_with_local_coros_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fit_start = datetime(2026, 12, 23, 10, 44, 29, tzinfo=UTC)
+    utc_start = fit_start.replace(tzinfo=None)
+    local_start = utc_start + timedelta(hours=7)
+    activity = Activity(subsport="1200", start_time=local_start)
+    pauses = [
+        ActivityPause(
+            start_time=utc_start + timedelta(seconds=offset),
+            end_time=utc_start + timedelta(seconds=offset + duration),
+        )
+        for offset, duration in ((382, 53), (646, 131))
+    ]
+    monkeypatch.setattr(activity_routes, "_stored_activity_fit_files", lambda _: [b"fit"])
+    monkeypatch.setattr(
+        activity_routes,
+        "parse_fit_file",
+        lambda _: ParsedFitFile(sessions=[ParsedSession(sport="other", start_time=fit_start)]),
+    )
+
+    assert activity_routes._activity_pause_payload(activity, pauses, local_start) == [
+        {"start_elapsed_s": 382, "elapsed_s": 53},
+        {"start_elapsed_s": 646, "elapsed_s": 131},
+    ]
 
 
 def test_hyrox_labels_warmup_and_cooldown_without_station_codes() -> None:
